@@ -1042,6 +1042,100 @@ def extract_a2_securities_roll(file_path, code=A2_ROLL_CODE, sheet_name='WCF', m
                        'other_adjustments': adj_other}}
 
 
+A3_IP_ROLL_KEYS = ['acquisition', 'disposal', 'fair_value', 'transfer', 'depreciation',
+                   'impairment', 'business_combination', 'others']
+A3_IP_ROLL_LABELS = ['취득', '처분', '공정가치 변동', '대체(비현금)', '상각', '손상', '사업결합', '기타(차이)']
+A3_IP_ROLL_CATS = [('land', '토지'), ('building', '건물')]
+
+
+def _a3_ip_cat(code):
+    """WCF 계정코드 → 투자부동산 구분. 1210301 토지 / 그 밖의 12103xx(건물·상각누계 등) 건물."""
+    if code == '1210301':
+        return 'land'
+    if code.startswith('12103'):
+        return 'building'
+    return None
+
+
+def extract_a3_ip_roll(file_path, sheet_name='WCF', max_row_scan=600):
+    """WCF 시트에서 투자부동산(A열 12103xx) 행으로 토지·건물별 증감을 만든다 (건물 = 건물 − 상각누계 순액).
+
+    WCF 컬럼은 extract_a2_securities_roll 과 같다. 항목 (로컬 통화, 자산 증가 +):
+      취득          = X
+      처분          = -(U − 처분이익 + 처분손실)     ← 상각누계 행의 U(제거되는 누계액)도 함께 더한다
+      공정가치 변동 = 재평가·공정가치 이익 − 손실 (J~O 조정 내역 이름으로 구분)
+      대체(비현금)  = G − H
+      상각          = −상각비 (이름에 '상각', 또는 상각누계 행의 비용 조정)
+      손상          = −손상차손 + 손상차손환입
+      사업결합      = Y
+      기타(차이)    = 기말 − (기초 + 위 항목)
+    """
+    rows_data, err = _load_sheet_rows(file_path, sheet_name, max_row_scan, max_col=31)
+    if err:
+        return {'sheet_found': False, 'items': {}, 'cats': {}, 'error': err}
+    if rows_data is None:
+        return {'sheet_found': False, 'items': {}, 'cats': {}, 'error': None}
+
+    def num(v):
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+    def code_of(v):
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        return str(v).strip() if v is not None else ''
+
+    acc = {}
+    for r in sorted(rows_data):
+        v = rows_data[r]
+        code = code_of(v.get(1))
+        cat = _a3_ip_cat(code)
+        if not cat:
+            continue
+        a = acc.setdefault(cat, dict.fromkeys(
+            ['beg', 'end', 'acq', 'proceeds', 'gain', 'loss', 'fv', 'tr', 'dep', 'imp', 'bc'], 0.0))
+        is_accum = code.endswith('91') or '상각' in str(v.get(2) or '')
+        a['beg'] += num(v.get(3)); a['end'] += num(v.get(4))
+        a['tr'] += num(v.get(7)) - num(v.get(8))
+        a['proceeds'] += num(v.get(21)); a['acq'] += num(v.get(24)); a['bc'] += num(v.get(25))
+        for name_col, amt_col, sign in ((11, 12, -1), (14, 15, 1)):   # 비용(L) / 수익(O)
+            amt = num(v.get(amt_col))
+            if not amt:
+                continue
+            name = str(v.get(name_col) or '')
+            if '처분' in name:
+                if sign > 0:
+                    a['gain'] += amt
+                else:
+                    a['loss'] += amt
+            elif '손상' in name:
+                a['imp'] += sign * amt
+            elif '재평가' in name or '공정가치' in name:
+                a['fv'] += sign * amt
+            elif '상각' in name or (is_accum and sign < 0):
+                a['dep'] += sign * amt
+    cats, total = {}, {}
+    for cat, _lbl in A3_IP_ROLL_CATS:
+        a = acc.get(cat)
+        if not a:
+            continue
+        items = {
+            'beginning': a['beg'],
+            'acquisition': a['acq'],
+            'disposal': -(a['proceeds'] - a['gain'] + a['loss']),
+            'fair_value': a['fv'],
+            'transfer': a['tr'],
+            'depreciation': a['dep'],
+            'impairment': a['imp'],
+            'business_combination': a['bc'],
+        }
+        items['others'] = a['end'] - (a['beg'] + sum(items[k] for k in A3_IP_ROLL_KEYS[:-1]))
+        items['ending'] = a['end']
+        cats[cat] = items
+        for k, x in items.items():
+            total[k] = total.get(k, 0.0) + x
+    return {'sheet_found': True, 'items': total, 'cats': cats, 'error': None}
+
+
 def _load_sheet_rows(file_path, sheet_name, max_row_scan=200, max_col=10):
     """임의 시트 행 데이터 로드 (zipfile/xml stream).
 
@@ -4658,6 +4752,17 @@ def build_a2_securities_roll_excel(agg_data, output_path):
     )
 
 
+def build_a3_ip_roll_excel(agg_data, output_path):
+    """A3 4. 투자부동산 증감내역 (토지·건물 행, 기초=전기말 spot / 변동=avg / 기말=당기말 spot).
+    extra_rows(토지 합계 / 건물 합계)는 회사별 명세 끝에 붙인다."""
+    data = dict(agg_data, rows=list(agg_data.get('rows') or []) + list(agg_data.get('extra_rows') or []))
+    return _build_l3_fx_effect_excel(
+        data, output_path,
+        title='A3 4. 투자부동산 증감내역 합산 (WCF 1210301 토지 / 1210302·1210391 건물)',
+        var_keys=A3_IP_ROLL_KEYS, var_labels=A3_IP_ROLL_LABELS,
+    )
+
+
 def build_l3_pension_movement_excel(agg_data, output_path):
     """L3 2. 퇴직연금운용자산의 변동 (기초=전기말 spot / 변동=avg / 기말=당기말 spot)."""
     return _build_l3_fx_effect_excel(
@@ -6359,7 +6464,7 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             'l4_pledged_proceeds', 'l4_pledged_assets',
             'l4_lawsuits', 'l4_subsequent_events', 'l4_other_commitments',
             'a2_securities',
-            'a3_investment_pl', 'a3_land_investment', 'a3_land_ppe',
+            'a3_investment_pl', 'a3_land_investment', 'a3_land_ppe', 'a3_ip_roll',
             'a4_construction_balance', 'a4_construction_profit', 'a4_contract_balance',
             'a5_rou_changes', 'a5_lease_pl',
             'a6_derivatives',
@@ -7315,6 +7420,9 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             col_defs, agg.get('rows') or [])
         sections_meta.append((sheet, '유형자산 토지 공시지가', 'KRW',
                               agg.get('grand_total_krw') or 0))
+
+    _add_l3_fx_sheet('a3_ip_roll', 'A3_4_투자부동산증감',
+        'A3 4. 투자부동산 증감내역', '투자부동산 증감', A3_IP_ROLL_KEYS, A3_IP_ROLL_LABELS)
 
     # ─── A4 1. 공사계약 잔액 변동 ─────────────────────────────
     agg = all_aggs.get('a4_construction_balance') or {}

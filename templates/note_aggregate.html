@@ -192,7 +192,7 @@
         <li class="nav-item">
           <button class="nav-link" data-sheet="A3" type="button"
                   onclick="selectSheet('A3')">
-            A3 투자부동산<span class="badge">3</span>
+            A3 투자부동산<span class="badge">4</span>
           </button>
         </li>
         <li class="nav-item">
@@ -547,6 +547,15 @@
                 <div class="agg-desc">금액이 입력된 회사만 합산 (해당여부 YES/NO 표시).</div>
               </div>
             </button>
+            <button type="button" class="agg-item" id="aggA3ROLL"
+                    onclick="selectAgg('a3-ip-roll')">
+              <span class="agg-key">4</span>
+              <i class="bi bi-arrow-left-right agg-icon"></i>
+              <div class="flex-grow-1">
+                <div class="agg-title">투자부동산 증감내역</div>
+                <div class="agg-desc">연결정산표 회사 패키지 WCF 시트 투자부동산(토지 1210301 / 건물 1210302·상각누계 1210391) — 기초·취득·처분·공정가치 변동·대체·상각·기말.</div>
+              </div>
+            </button>
           </div>
         </div>
 
@@ -793,6 +802,7 @@ const AGG_ITEM_ID = {
   'a3-investment-pl':        'aggA3IP',
   'a3-land-investment':      'aggA3LI',
   'a3-land-ppe':             'aggA3LP',
+  'a3-ip-roll':              'aggA3ROLL',
   'a4-construction-balance': 'aggA4CB',
   'a4-construction-profit':  'aggA4CP',
   'a4-contract-balance':     'aggA4CT',
@@ -888,6 +898,7 @@ async function runAgg() {
     else if (selected === 'a3-investment-pl') renderA3InvestmentPL(data);
     else if (selected === 'a3-land-investment') renderA3LandInvestment(data);
     else if (selected === 'a3-land-ppe') renderA3LandPpe(data);
+    else if (selected === 'a3-ip-roll') renderA3IpRoll(data);
     else if (selected === 'a4-construction-balance') renderA4ConstructionBalance(data);
     else if (selected === 'a4-construction-profit') renderA4ConstructionProfit(data);
     else if (selected === 'a4-contract-balance') renderA4ContractBalance(data);
@@ -1488,6 +1499,15 @@ function renderL3WithFxEffect(data, opts) {
   const totals = data.totals_by_item_krw || {};
   const varSum = varKeys.reduce((s, k) => s + (totals[k] || 0), 0);
   const ca = opts.consolAdj ? data.consol_adj : null;
+  const ct = opts.catTotals ? (data.cat_totals || []) : [];
+  const labCol = !!(ca || ct.length);
+  const ctRows = ct.map(c => `<tr>
+            <td>${escHtml(c.label)}</td>
+            <td class="num">${fmtNum(c.beginning || 0, 0)}</td>
+            ${varKeys.map(k => `<td class="num">${fmtNum(c[k] || 0, 0)}</td>`).join('')}
+            <td class="num text-info">${fmtNum(c.fx_effect || 0, 0)}</td>
+            <td class="num num-krw">${fmtNum(c.ending || 0, 0)}</td>
+          </tr>`).join('');
 
   const summary = `
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
@@ -1524,14 +1544,14 @@ function renderL3WithFxEffect(data, opts) {
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
           <thead><tr>
-            ${ca ? '<th>구분</th>' : ''}
+            ${labCol ? '<th>구분</th>' : ''}
             <th class="num">기초<br><small>[전기말 Spot]</small></th>
             ${varLbls.map(lbl => `<th class="num">${escHtml(lbl)}<br><small>[Avg]</small></th>`).join('')}
             <th class="num">환율변동효과</th>
             <th class="num">기말<br><small>[당기말 Spot]</small></th>
           </tr></thead>
-          <tbody><tr>
-            ${ca ? '<td><strong>합계</strong></td>' : ''}
+          <tbody>${ctRows}<tr>
+            ${labCol ? '<td><strong>합계</strong></td>' : ''}
             <td class="num">${fmtNum(totals.beginning || 0, 0)}</td>
             ${varKeys.map(k => `<td class="num">${fmtNum(totals[k] || 0, 0)}</td>`).join('')}
             <td class="num text-info"><strong>${fmtNum(totals.fx_effect || 0, 0)}</strong></td>
@@ -1659,6 +1679,21 @@ function renderA2SecuritiesRoll(data) {
       ['impairment','손상'], ['business_combination','사업결합'], ['others','기타(차이)'],
     ],
     emptyMsg: '연결정산표 회사 패키지의 WCF 시트에 1210102(매도가능증권) 행 값이 있는 회사가 없습니다.',
+  });
+}
+
+function renderA3IpRoll(data) {
+  renderL3WithFxEffect(data, {
+    sectionKey: '4',
+    sectionName: '투자부동산 증감내역 (WCF 토지·건물)',
+    sheetLabel: 'WCF',
+    catTotals: true,
+    varPairs: [
+      ['acquisition','취득'], ['disposal','처분'], ['fair_value','공정가치 변동'],
+      ['transfer','대체(비현금)'], ['depreciation','상각'], ['impairment','손상'],
+      ['business_combination','사업결합'], ['others','기타(차이)'],
+    ],
+    emptyMsg: '연결정산표 회사 패키지의 WCF 시트에 투자부동산(1210301·1210302·1210391) 행 값이 있는 회사가 없습니다.',
   });
 }
 

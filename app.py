@@ -48,7 +48,8 @@ from note_aggregate import (
     extract_l4_subsequent_events, build_l4_subsequent_events_excel,
     extract_l4_other_commitments, build_l4_other_commitments_excel,
     extract_a2_securities, build_a2_securities_excel,
-    extract_a2_securities_roll, build_a2_securities_roll_excel, A2_ROLL_KEYS, A2_ROLL_CODE,
+    extract_a2_securities_roll, build_a2_securities_roll_excel, A2_ROLL_KEYS,
+    extract_a3_ip_roll, build_a3_ip_roll_excel, A3_IP_ROLL_KEYS, A3_IP_ROLL_CATS, A2_ROLL_CODE,
     extract_a3_investment_property_pl, build_a3_investment_pl_excel,
     extract_a3_land_value_investment, build_a3_land_investment_excel,
     extract_a3_land_value_ppe, build_a3_land_ppe_excel,
@@ -6128,6 +6129,58 @@ def admin_note_aggregate_a2_securities_roll():
     return jsonify(agg)
 
 
+@app.route('/admin/note-aggregate/a3-ip-roll')
+@require_permission('note.aggregate')
+def admin_note_aggregate_a3_ip_roll():
+    """A3 4. 투자부동산 증감내역 — 연결정산표에 포함되는 회사 패키지의 WCF 시트 투자부동산 행.
+    토지(1210301) · 건물(1210302 + 1210391 상각누계) 을 회사별 두 줄로 보여준다.
+    기초 + 취득 − 처분 + 공정가치 변동 + 대체 − 상각 + 손상 + 사업결합 + 기타(차이) = 기말.
+    환율: 기초=전기말 spot / 변동=avg / 기말=당기말 spot, 환율변동효과 = 기말 − (기초 + Σ 변동)."""
+    year = (request.args.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    cache = {}
+
+    def ext_for(cat):
+        def f(path):
+            r = cache.get(path)
+            if r is None:
+                r = cache[path] = extract_a3_ip_roll(path)
+            return {'sheet_found': r.get('sheet_found'), 'error': r.get('error'),
+                    'items': (r.get('cats') or {}).get(cat) or {}}
+        return f
+
+    parts = [(cat, label, _l3_process_with_fx_effect(year, ext_for(cat), A3_IP_ROLL_KEYS,
+                                                     f'A3-4 {label}', consolidated_only=True))
+             for cat, label in A3_IP_ROLL_CATS]
+    agg = dict(parts[0][2])
+    order = {cat: i for i, (cat, _l) in enumerate(A3_IP_ROLL_CATS)}
+    rows, totals, cat_totals = [], {}, []
+    for cat, label, a in parts:
+        for r in a.get('rows') or []:
+            rows.append(dict(r, company_name=r['company'], category=label,
+                             company=f"{r['company']} · {label}", _o=order[cat]))
+        t = a.get('totals_by_item_krw') or {}
+        cat_totals.append(dict(t, label=label))
+        for k, v in t.items():
+            totals[k] = totals.get(k, 0.0) + (v or 0)
+    rows.sort(key=lambda r: (r['company_name'] or '', r['_o']))
+    for r in rows:
+        r.pop('_o', None)
+    agg['rows'] = rows
+    agg['totals_by_item_krw'] = totals
+    agg['with_data_count'] = len({r['company_name'] for r in rows})
+    agg['cat_totals'] = cat_totals
+    agg['extra_rows'] = [dict({'company': f"{c['label']} 합계", 'currency': ''},
+                              **{f'krw_{k}': v for k, v in c.items() if k != 'label'})
+                         for c in cat_totals]
+    for e in agg.get('errors') or []:
+        if e.get('reason') == 'L3 시트 없음':
+            e['reason'] = 'WCF 시트 없음'
+    _attach_l4_excel(agg, year, build_a3_ip_roll_excel, 'A3_투자부동산증감', 'A3-4')
+    return jsonify(agg)
+
+
 NOTE_AGG_MANUALS_FILE = Path('note_aggregate_manuals.json')
 
 
@@ -7267,6 +7320,7 @@ _NOTE_AGGREGATE_SECTIONS = [
     ('a3_investment_pl',         'a3-investment-pl'),
     ('a3_land_investment',       'a3-land-investment'),
     ('a3_land_ppe',              'a3-land-ppe'),
+    ('a3_ip_roll',               'a3-ip-roll'),
     ('a4_construction_balance',  'a4-construction-balance'),
     ('a4_construction_profit',   'a4-construction-profit'),
     ('a4_contract_balance',      'a4-contract-balance'),
