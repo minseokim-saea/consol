@@ -1046,6 +1046,7 @@ A3_IP_ROLL_KEYS = ['acquisition', 'disposal', 'fair_value', 'transfer', 'depreci
                    'impairment', 'business_combination', 'others']
 A3_IP_ROLL_LABELS = ['취득', '처분', '공정가치 변동', '대체(비현금)', '상각', '손상', '사업결합', '기타(차이)']
 A3_IP_ROLL_CATS = [('land', '토지'), ('building', '건물')]
+A3_IP_ROLL_CODES = {'land': ['1210301'], 'building': ['1210302', '1210391']}   # 연결조정분개 계정
 
 
 def _a3_ip_cat(code):

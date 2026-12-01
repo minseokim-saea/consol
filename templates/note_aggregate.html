@@ -1556,13 +1556,19 @@ function renderL3WithFxEffect(data, opts) {
             ${varKeys.map(k => `<td class="num">${fmtNum(totals[k] || 0, 0)}</td>`).join('')}
             <td class="num text-info"><strong>${fmtNum(totals.fx_effect || 0, 0)}</strong></td>
             <td class="num num-krw">${fmtNum(totals.ending || 0, 0)}</td>
-          </tr>${ca ? caRows(ca, varKeys) : ''}</tbody>
+          </tr>${ca ? caRows(ca, varKeys) : ''}${opts.catAdj ? ipAdjRows(data, varKeys) : ''}</tbody>
         </table>
       </div>
       ${ca ? `<div class="small text-muted px-3 py-2">
         연결조정 = 모든 연결그룹 연결조정분개(조정·내부거래)의 ${escHtml(ca.code)} 차변 − 대변.
         기말 = ${escHtml(data.year)} 분개, 기초 = ${escHtml(ca.opening_source)}, 취득~기타 = 수기 입력.
         환율변동효과 = 기말 − (기초 + 변동 합) 으로 자동 계산합니다.
+      </div>` : ''}
+      ${opts.catAdj && (data.consol_adj_cats || []).length ? `<div class="small text-muted px-3 py-2">
+        연결조정 = 모든 연결그룹 연결조정분개(조정·내부거래)의 차변 − 대변
+        (${(data.consol_adj_cats || []).map(c => `${escHtml(c.label)} ${escHtml(c.code)}`).join(', ')}).
+        기말 = ${escHtml(data.year)} 분개, 기초 = 수기값 또는 전년 4분기 분개, 취득~기타 = 수기 입력.
+        환율변동효과 = 기말 − (기초 + 변동 합) 으로 자동 계산합니다. 수기값은 구분별로 저장합니다.
       </div>` : ''}
     </div>`;
 
@@ -1682,12 +1688,68 @@ function renderA2SecuritiesRoll(data) {
   });
 }
 
+// 투자부동산 증감내역 토지·건물 합계 아래 — 구분별 연결조정(수기 입력) / 연결조정 반영 후
+function ipAdjRows(data, varKeys) {
+  const cats = data.consol_adj_cats || [];
+  if (!cats.length) return '';
+  const inp = (cat, m, k) => `
+    <input type="text" class="form-control form-control-sm text-end mt-1 a3-adj-inp" data-cat="${cat}" data-key="${k}"
+           style="min-width:120px" placeholder="수기 (원)"
+           value="${m[k] === undefined || m[k] === null ? '' : escHtml(String(m[k]))}">`;
+  const adjRows = cats.map(c => {
+    const a = c.krw || {}, m = c.manual || {};
+    return `
+    <tr class="table-light">
+      <td>${escHtml(c.label)} 연결조정
+        <div class="mt-1"><button class="btn btn-sm btn-outline-primary" type="button"
+             onclick="saveA3IpManualAdj('${c.cat}')">수기값 저장</button></div>
+      </td>
+      <td class="num"><div>${fmtNum(a.beginning || 0, 0)}</div>${inp(c.cat, m, 'beginning')}
+        <div class="small text-muted">${escHtml(c.opening_source)}</div></td>
+      ${varKeys.map(k => `<td class="num"><div>${fmtNum(a[k] || 0, 0)}</div>${inp(c.cat, m, k)}</td>`).join('')}
+      <td class="num text-info">${fmtNum(a.fx_effect || 0, 0)}<div class="small text-muted">자동</div></td>
+      <td class="num">${fmtNum(a.ending || 0, 0)}<div class="small text-muted">연결조정분개</div></td>
+    </tr>`;
+  }).join('');
+  const sumRow = (label, b, strong) => `
+    <tr>
+      <td>${strong ? '<strong>' : ''}${escHtml(label)}${strong ? '</strong>' : ''}</td>
+      <td class="num"><strong>${fmtNum(b.beginning || 0, 0)}</strong></td>
+      ${varKeys.map(k => `<td class="num"><strong>${fmtNum(b[k] || 0, 0)}</strong></td>`).join('')}
+      <td class="num text-info"><strong>${fmtNum(b.fx_effect || 0, 0)}</strong></td>
+      <td class="num num-krw"><strong>${fmtNum(b.ending || 0, 0)}</strong></td>
+    </tr>`;
+  return adjRows
+    + cats.map(c => sumRow(`${c.label} 연결조정 반영 후`, c.adjusted_krw || {}, false)).join('')
+    + sumRow('합계 연결조정 반영 후', data.adjusted_total_krw || {}, true);
+}
+
+async function saveA3IpManualAdj(cat) {
+  const year = document.getElementById('yearSelect').value;
+  const values = {};
+  document.querySelectorAll(`.a3-adj-inp[data-cat="${cat}"]`).forEach(el => {
+    const v = (el.value || '').trim();
+    if (v !== '') values[el.dataset.key] = v;
+  });
+  try {
+    const res = await fetch('/admin/note-aggregate/a3-ip-roll/manual-adj', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({year: year, cat: cat, values: values}),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
+    selectAgg('a3-ip-roll');
+    runAgg();
+  } catch (e) { alert('저장 실패: ' + e); }
+}
+
 function renderA3IpRoll(data) {
   renderL3WithFxEffect(data, {
     sectionKey: '4',
     sectionName: '투자부동산 증감내역 (WCF 토지·건물)',
     sheetLabel: 'WCF',
     catTotals: true,
+    catAdj: true,
     varPairs: [
       ['acquisition','취득'], ['disposal','처분'], ['fair_value','공정가치 변동'],
       ['transfer','대체(비현금)'], ['depreciation','상각'], ['impairment','손상'],

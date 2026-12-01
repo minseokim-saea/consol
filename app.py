@@ -49,7 +49,7 @@ from note_aggregate import (
     extract_l4_other_commitments, build_l4_other_commitments_excel,
     extract_a2_securities, build_a2_securities_excel,
     extract_a2_securities_roll, build_a2_securities_roll_excel, A2_ROLL_KEYS,
-    extract_a3_ip_roll, build_a3_ip_roll_excel, A3_IP_ROLL_KEYS, A3_IP_ROLL_CATS, A2_ROLL_CODE,
+    extract_a3_ip_roll, build_a3_ip_roll_excel, A3_IP_ROLL_KEYS, A3_IP_ROLL_CATS, A3_IP_ROLL_CODES, A2_ROLL_CODE,
     extract_a3_investment_property_pl, build_a3_investment_pl_excel,
     extract_a3_land_value_investment, build_a3_land_investment_excel,
     extract_a3_land_value_ppe, build_a3_land_ppe_excel,
@@ -6171,14 +6171,104 @@ def admin_note_aggregate_a3_ip_roll():
     agg['totals_by_item_krw'] = totals
     agg['with_data_count'] = len({r['company_name'] for r in rows})
     agg['cat_totals'] = cat_totals
-    agg['extra_rows'] = [dict({'company': f"{c['label']} 합계", 'currency': ''},
-                              **{f'krw_{k}': v for k, v in c.items() if k != 'label'})
-                         for c in cat_totals]
+    _a3_ip_attach_consol_adj(agg, year)
     for e in agg.get('errors') or []:
         if e.get('reason') == 'L3 시트 없음':
             e['reason'] = 'WCF 시트 없음'
     _attach_l4_excel(agg, year, build_a3_ip_roll_excel, 'A3_투자부동산증감', 'A3-4')
     return jsonify(agg)
+
+
+def _a3_ip_manual_adj(year):
+    """{구분: {항목: 금액}} — 투자부동산 증감내역 연결조정 줄 수기값 (구분 = land / building)."""
+    data = _load_note_agg_manuals()
+    out = {}
+    for cat, vals in ((data.get('a3_ip_roll_adj') or {}).get(year) or {}).items():
+        out[cat] = {k: float(v) for k, v in (vals or {}).items() if v is not None}
+    return out
+
+
+def _a3_ip_attach_consol_adj(agg, year):
+    """토지·건물 합계 아래 — 구분별 연결조정 / 연결조정 반영 후 (유가증권 증감내역과 같은 규칙).
+      기말 = 당기 연결조정분개(모든 그룹, 조정·내부거래)의 구분 계정 차변 − 대변
+             (토지 1210301 / 건물 1210302 + 1210391 상각누계)
+      기초 = 수기값, 없으면 전년 4분기 분개 순액
+      취득~기타 = 수기값 (없으면 0)
+      환율변동효과 = 기말 − (기초 + 변동 합)  ← 자동"""
+    prior = cf_prior_year_4q(year)
+    manual_all = _a3_ip_manual_adj(year)
+    keys = ['beginning', 'ending', 'fx_effect'] + list(A3_IP_ROLL_KEYS)
+    by_label = {c['label']: c for c in agg.get('cat_totals') or []}
+    cats, adj_total = [], dict.fromkeys(keys, 0.0)
+    for cat, label in A3_IP_ROLL_CATS:
+        codes = A3_IP_ROLL_CODES[cat]
+        closing = sum(_journal_code_net(year, c)[0] for c in codes)
+        manual = manual_all.get(cat) or {}
+        if 'beginning' in manual:
+            opening, src = manual['beginning'], '수기'
+        else:
+            pn, opening = 0, 0.0
+            for c in codes:
+                v, n = _journal_code_net(prior, c) if prior else (0.0, 0)
+                opening += v
+                pn = max(pn, n)
+            src = f'{prior} 연결조정분개' if pn else '없음 (전기 분개 없음 — 수기 입력 필요)'
+        adj = {'beginning': opening, 'ending': closing}
+        for k in A3_IP_ROLL_KEYS:
+            adj[k] = manual.get(k, 0.0)
+        adj['fx_effect'] = closing - (opening + sum(adj[k] for k in A3_IP_ROLL_KEYS))
+        tot = by_label.get(label) or {}
+        adjusted = {k: (tot.get(k) or 0) + adj.get(k, 0.0) for k in keys}
+        for k in keys:
+            adj_total[k] += adjusted[k]
+        cats.append({'cat': cat, 'label': label, 'code': ' + '.join(codes), 'prior_period': prior,
+                     'opening_source': src, 'manual': manual, 'krw': adj, 'adjusted_krw': adjusted})
+    agg['consol_adj_cats'] = cats
+    agg['adjusted_total_krw'] = adj_total
+
+    def xrow(name, vals):
+        return dict({'company': name, 'currency': ''}, **{f'krw_{k}': v for k, v in vals.items() if k in keys})
+    # 엑셀·통합엑셀용 회사별 명세 아래 줄
+    agg['extra_rows'] = ([xrow(f"{c['label']} 합계", c) for c in agg.get('cat_totals') or []]
+                         + [xrow(f"{c['label']} 연결조정", c['krw']) for c in cats]
+                         + [xrow(f"{c['label']} 연결조정 반영 후", c['adjusted_krw']) for c in cats]
+                         + [xrow('합계 연결조정 반영 후', adj_total)])
+
+
+@app.route('/admin/note-aggregate/a3-ip-roll/manual-adj', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_a3_ip_manual_adj():
+    """투자부동산 증감내역 연결조정 줄 수기 입력 — {year, cat: land|building, values: {beginning, acquisition, ...}}.
+    그 구분의 값을 통째로 바꾼다. 빈값인 항목은 지운다 (기초는 전기 분개, 나머지는 0 으로 돌아감).
+    환율변동효과·기말은 입력받지 않는다."""
+    body = request.get_json(silent=True) or {}
+    year = (body.get('year') or '').strip()
+    cat = (body.get('cat') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    if cat not in dict(A3_IP_ROLL_CATS):
+        return jsonify({'error': '구분(토지/건물)이 올바르지 않습니다.'}), 400
+    allowed = ['beginning'] + list(A3_IP_ROLL_KEYS)
+    vals = {}
+    for k, raw in (body.get('values') or {}).items():
+        if k not in allowed or raw in (None, ''):
+            continue
+        try:
+            vals[k] = float(str(raw).replace(',', ''))
+        except ValueError:
+            return jsonify({'error': f'{k}: 금액을 숫자로 입력해주세요.'}), 400
+    with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
+        data = _load_note_agg_manuals()
+        sec = data.setdefault('a3_ip_roll_adj', {}).setdefault(year, {})
+        if vals:
+            sec[cat] = vals
+        else:
+            sec.pop(cat, None)
+        if not sec:
+            data['a3_ip_roll_adj'].pop(year, None)
+        _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
+    print(f'[주석합산 A3-4] 연결조정 수기 {year} {cat} = {vals} ({session.get("username")})', flush=True)
+    return jsonify({'ok': True, 'year': year, 'cat': cat, 'values': vals})
 
 
 NOTE_AGG_MANUALS_FILE = Path('note_aggregate_manuals.json')
