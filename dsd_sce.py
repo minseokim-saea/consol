@@ -129,6 +129,54 @@ def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
     return out
 
 
+def plan_carry_opening(doc: DSDDocument, conf: list) -> list[dict]:
+    """(당기)·(전기) 두 표로 된 변동 주석 — 당기 표의 기초 열 = 전기 표의 기말 열(같은 행 이름), 나머지 칸은 빈칸.
+    이월 뒤에는 전기 표가 작년 당기 표이므로 기초 = 작년 기말. 전기 표에 없는 행의 기초는 '-'.
+    conf: dsd_mapping.json 의 carry_opening = [{id, name, anchor, open(기초 열), close(기말 열)}]."""
+    out = []
+    for b in conf or []:
+        key = norm(b.get('anchor', '')).replace(' ', '')
+        oc, cc = b.get('open', '당기초'), b.get('close', '당기말')
+        base = {'table_id': b.get('id', ''), 'table_name': b.get('name', ''), 'raw': None, 'review': False,
+                'sheet': '', 'message': ''}
+        cand = [x for x in doc.tables if key and key in norm(x.anchor).replace(' ', '')
+                and len(x.rows) > 1 and x.find_col(oc) is not None and x.find_col(cc) is not None]
+        cur = next((x for x in cand if '(당기)' in norm(x.caption).replace(' ', '')), None)
+        pri = next((x for x in cand if '(전기)' in norm(x.caption).replace(' ', '')), None)
+        if cur is None or pri is None:
+            out.append(dict(base, row='', col=oc, old='', new='', status='error', expr='',
+                            message='DSD 에서 (당기)·(전기) 표를 찾지 못함'))
+            continue
+
+        def lab_of(r):
+            return next((x.text for x in r if x.col == 0), '')
+
+        def k(s):
+            return re.sub(r'\s+', '', s)
+
+        pci = pri.find_col(cc)
+        closing = {}
+        for r in pri.body_rows():
+            c = pri.cell_at(r, pci)
+            if c is not None:
+                closing.setdefault(k(lab_of(r)), c.text.strip())
+        oci = cur.find_col(oc)
+        for r in cur.body_rows():
+            lab = lab_of(r)
+            for cell in r:
+                if cell.col == 0:
+                    continue
+                if cell.col == oci:
+                    new = closing.get(k(lab), '-')
+                    expr = f'(전기) 표 {cc}' if k(lab) in closing else '(전기) 표에 없는 행 → -'
+                else:
+                    new, expr = '', '빈칸'
+                out.append(dict(base, row=lab, col=cur.col_headers().get(cell.col, ''), old=cell.text, new=new,
+                                expr=expr, dsd_table=cur.index, _cell=cell, _text=True,
+                                status='ok' if cell.text.strip() == new else 'changed'))
+    return out
+
+
 def plan_pct_format(doc: DSDDocument, conf: list) -> list[dict]:
     """주석 표의 % 열을 소수점 자리수에 맞춰 다시 쓴다 (예: 3% → 3.00%). 값은 틀 그대로, 표기만.
     conf: dsd_mapping.json 의 pct_format = [{id, name, anchor, col, decimals}]."""
