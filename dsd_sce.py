@@ -107,24 +107,31 @@ def plan_sce_blank(doc: DSDDocument) -> list[dict]:
 
 def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
     """주석 표의 지정한 열(예: 당기말)을 빈칸으로 — 회사가 DART 편집기에서 직접 쓰는 칸.
-    conf: dsd_mapping.json 의 blank = [{id, name, anchor(표 앞 문단 일부), col(열 머리글)}]."""
+    conf: dsd_mapping.json 의 blank = [{id, name, anchor(표 앞 문단 일부), col(열 머리글) 또는 cols: [...],
+          caption(선택, 예: '(당기)' — 그 글자가 표 머리에 있는 표만)}].
+          cols 에 '*' 를 쓰면 첫 열(행 이름)을 뺀 모든 열."""
     out = []
     for b in conf or []:
         key = norm(b.get('anchor', '')).replace(' ', '')
+        want = list(b.get('cols') or [b.get('col', '')])
+        cap = norm(b.get('caption', '')).replace(' ', '')
+        name = ', '.join(want)
         base = {'table_id': b.get('id', ''), 'table_name': b.get('name', ''), 'raw': None,
-                'review': False, 'sheet': '', 'new': '', 'message': '', 'expr': b.get('col', '') + ' — 빈칸'}
+                'review': False, 'sheet': '', 'new': '', 'message': '', 'expr': name + ' — 빈칸'}
         t = next((x for x in doc.tables if key and key in norm(x.anchor).replace(' ', '')
-                  and len(x.rows) > 1 and b.get('col') in x.col_headers().values()), None)
+                  and len(x.rows) > 1 and (not cap or cap in norm(x.caption).replace(' ', ''))
+                  and ('*' in want or any(w in x.col_headers().values() for w in want))), None)
         if t is None:
-            out.append(dict(base, row='', col=b.get('col', ''), old='', status='error',
+            out.append(dict(base, row='', col=name, old='', status='error',
                             message='DSD 에서 표를 찾지 못함'))
             continue
-        cols = [c for c, h in t.col_headers().items() if h == b.get('col')]
+        heads = t.col_headers()
+        cols = [c for c, h in heads.items() if (c != 0 and '*' in want) or h in want]
         for r in t.body_rows():
             lab = next((x.text for x in r if x.col == 0), '')
             for cell in r:
                 if cell.col in cols:
-                    out.append(dict(base, row=lab, col=b['col'], old=cell.text, dsd_table=t.index,
+                    out.append(dict(base, row=lab, col=heads.get(cell.col, ''), old=cell.text, dsd_table=t.index,
                                     status='ok' if not cell.text.strip() else 'changed', _cell=cell))
     return out
 
