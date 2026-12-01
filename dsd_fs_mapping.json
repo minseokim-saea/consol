@@ -1,5 +1,5 @@
 {
-  "description": "DSD 본문 재무제표 과목 → 보고용 재무제표(report_mapping.json) 줄 이름. 이름이 같은 줄은 자동으로 맞추므로 여기에는 이름이 다르거나 여러 줄을 더하는 경우만 적는다. nth = DSD 에서 같은 과목명이 몇 번째로 나오는지, sys = 시스템 줄 이름(목록이면 합계), sign = -1 이면 부호 반대, div = 그 수로 나눈 값을 원 단위 반올림 (예: 기본주당순손익 = 지배기업지분순이익 ÷ 발행주식수 30,000,000주), skip = true 면 채우지 않음. insert_before = 틀 DSD 에 없어 새로 추가하는 시스템 줄을 어느 DSD 과목 바로 위에 넣을지 ({표: {시스템 줄 이름: DSD 과목명}}), 없으면 시스템 순서상 앞 줄 아래. insert_label = 새로 추가하는 줄의 DSD 과목명 ({표: {시스템 줄 이름: DSD 과목명}}). notes = 주석 표 칸을 보고용 재무제표 줄 값으로 채우는 규칙 (dsd_fs.plan_notes 설명 참고). afs_roll = 주석 매도가능증권 변동내역 당기 열을 주석합산 A2-2 '연결조정 반영 후' 값으로 (기말 = 재무상태표, 차액은 '…등' 행, dsd_fs.plan_afs_roll 참고). subsidiaries = 주석 ‘주요 종속기업의 요약재무현황’ 표: cols = {DSD 열: 연결정산표 계정코드}, companies = {DSD 회사명: 연결정산표 회사 열 이름} — 회사 열 값(연결 종속기업은 그 하위 연결 값)을 표 단위(천원)로 넣는다.",
+  "description": "DSD 본문 재무제표 과목 → 보고용 재무제표(report_mapping.json) 줄 이름. 이름이 같은 줄은 자동으로 맞추므로 여기에는 이름이 다르거나 여러 줄을 더하는 경우만 적는다. nth = DSD 에서 같은 과목명이 몇 번째로 나오는지, sys = 시스템 줄 이름(목록이면 합계), sign = -1 이면 부호 반대, div = 그 수로 나눈 값을 원 단위 반올림 (예: 기본주당순손익 = 지배기업지분순이익 ÷ 발행주식수 30,000,000주), skip = true 면 채우지 않음. insert_before = 틀 DSD 에 없어 새로 추가하는 시스템 줄을 어느 DSD 과목 바로 위에 넣을지 ({표: {시스템 줄 이름: DSD 과목명}}), 없으면 시스템 순서상 앞 줄 아래. insert_label = 새로 추가하는 줄의 DSD 과목명 ({표: {시스템 줄 이름: DSD 과목명}}). notes = 주석 표 칸을 보고용 재무제표 줄 값으로 채우는 규칙 (dsd_fs.plan_notes 설명 참고). ip_roll = 주석 투자부동산 변동내역 (당기) 표를 주석합산 A3-4 구분별 '연결조정 반영 후' 값으로 (행 기말 = 재무상태표, 차액은 '…등' 열, dsd_fs.plan_ip_roll 참고). afs_roll = 주석 매도가능증권 변동내역 당기 열을 주석합산 A2-2 '연결조정 반영 후' 값으로 (기말 = 재무상태표, 차액은 '…등' 행, dsd_fs.plan_afs_roll 참고). subsidiaries = 주석 ‘주요 종속기업의 요약재무현황’ 표: cols = {DSD 열: 연결정산표 계정코드}, companies = {DSD 회사명: 연결정산표 회사 열 이름} — 회사 열 값(연결 종속기업은 그 하위 연결 값)을 표 단위(천원)로 넣는다.",
   "insert_before": {
     "BS": {"유동성파생상품부채": "미지급법인세"}
   },
@@ -74,6 +74,20 @@
       "사업결합에 의한 증가 등": ["business_combination", "others", "fx_effect"]
     },
     "plug": "등", "ending": "기말금액", "bs": "BS:매도가능증권"
+  },
+  "ip_roll": {
+    "id": "7.1", "name": "투자부동산의 변동내역", "anchor": "당기와 전기 중 투자부동산의 변동내역", "caption": "(당기)",
+    "rows": {
+      "토지": {"cat": "land", "bs": "BS:투자부동산-토지"},
+      "건물": {"cat": "building", "bs": ["BS:투자부동산-건물", "BS:투자부동산-건물상각액"]}
+    },
+    "cols": {
+      "기초": ["beginning"], "취득": ["acquisition"], "처분": ["disposal"], "공정가치 변동": ["fair_value"],
+      "대체": ["transfer"], "상각": ["depreciation"], "감가상각": ["depreciation"], "손상": ["impairment"],
+      "사업결합에 의한 증가 등": ["business_combination", "others", "fx_effect"],
+      "기타": ["others", "fx_effect"], "기말": ["ending"]
+    },
+    "plug": "등", "total": "합계"
   },
   "insert_label": {
     "CF": {"비지배지분과의 거래(유출)": "비지배지분과의 거래"}

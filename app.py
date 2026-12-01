@@ -9446,6 +9446,11 @@ def dsd_report_preview():
                 a2r = all_aggs.get('a2_securities_roll') or {}
                 fs_rows['A2ROLL'] = ((a2r.get('consol_adj') or {}).get('adjusted_krw')
                                      or a2r.get('totals_by_item_krw') or {})
+                # 주석 7.1 투자부동산 변동 — 주석합산 A3-4 구분별 '연결조정 반영 후' (없으면 구분 합계)
+                ipr = all_aggs.get('a3_ip_roll') or {}
+                fs_rows['IPROLL'] = ({c['cat']: c.get('adjusted_krw') or {} for c in ipr.get('consol_adj_cats') or []}
+                                     or {cat: next((c for c in ipr.get('cat_totals') or [] if c.get('label') == lbl), {})
+                                         for cat, lbl in A3_IP_ROLL_CATS})
                 fs_path.write_text(json.dumps(fs_rows, ensure_ascii=False, default=str),
                                    encoding='utf-8')
         roll, pinfo, results = _dsd_prepare(doc, period, notes_path, fs_rows,

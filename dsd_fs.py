@@ -175,6 +175,121 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
     out += plan_notes(doc, report, mapping.get('notes') or [])
     if report.get('A2ROLL') and mapping.get('afs_roll'):
         out += plan_afs_roll(doc, report, mapping['afs_roll'])
+    if report.get('IPROLL') and mapping.get('ip_roll'):
+        out += plan_ip_roll(doc, report, mapping['ip_roll'])
+    return out
+
+
+def plan_ip_roll(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
+    """주석 '투자부동산의 변동내역' (당기) 표 — 주석합산 A3 4. 투자부동산 증감내역의 구분별 '연결조정 반영 후' 줄(원).
+
+    conf (dsd_fs_mapping.json ip_roll):
+      caption : 당기 표 머리 글자 ('(당기)')
+      rows    : {DSD 행 문구: {cat: 주석합산 구분 키, bs: 기말 = 보고용 재무제표 줄 (목록이면 합)}}
+      cols    : {DSD 열 머리글: [항목 키 ...]}   (공백 무시)
+      plug    : 차액을 넣는 열 — 머리글이 이 글자로 끝나는 열 (기본 '등', 예: '사업결합에 의한 증가 등')
+      total   : 합계 행 문구 (기본 '합계')
+    행마다 기말 = 재무상태표 금액, plug 열 = 기말 − (다른 열 합) — 단수차이·환율변동효과·틀에 없는 열 금액이 모인다.
+    plug 열이 없으면 표에 없는 항목·환율효과를 메시지로 알리고 확인필요로 표시한다.
+    합계 행 = 위 행들 (표 단위로 반올림한 값)의 합."""
+    roll = report.get('IPROLL') or {}
+    t = doc.find_table(conf['anchor'], int(conf.get('nth', 1)), conf.get('caption', ''))
+    base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''),
+            'sheet': '주석합산 A3-4 (연결조정 반영 후)', 'review': False}
+    if t is None:
+        return [dict(base, row='', col='', old='', new='', raw=None, status='error',
+                     expr='', message='DSD 에서 표를 찾지 못함')]
+    unit = _unit_of(t)
+
+    def rnd(x):
+        return int(abs(x) / unit + 0.5) * (1 if x >= 0 else -1)
+
+    heads = {c: h for c, h in t.col_headers().items() if c != 0}
+    col_keys = {_lab_key(k): v for k, v in (conf.get('cols') or {}).items()}
+    plug_suffix = conf.get('plug', '등')
+    plug_col = next((c for c, h in heads.items() if _lab_key(h).endswith(plug_suffix)), None)
+    end_col = next((c for c, h in heads.items() if col_keys.get(_lab_key(h)) == ['ending']), None)
+    all_keys = {k for v in col_keys.values() for k in v}
+    out = []
+
+    def add(cell, lab, ci, val, raw, expr, review=False, msg=''):
+        h = heads.get(ci, '')
+        it = dict(base, row=lab, col=h, old=cell.text if cell is not None else '',
+                  new=fmt_amount(val, 0), raw=raw, expr=expr, message=msg, review=review, status='error')
+        if cell is None:
+            it['message'] = '칸을 찾지 못함'
+        else:
+            it['dsd_table'] = t.index
+            it['_cell'] = cell
+            o, n = parse_amount(it['old']), parse_amount(it['new'])
+            it['status'] = 'ok' if (o is not None and n is not None and o == n) else 'changed'
+        out.append(it)
+
+    totals = {}
+    total_row = None
+    total_key = _lab_key(conf.get('total', '합계'))
+    rows_conf = {_lab_key(k): (k, v) for k, v in (conf.get('rows') or {}).items()}
+    for r in t.body_rows():
+        lab = next((x.text for x in r if x.col == 0), '')
+        k = _lab_key(lab)
+        if k == total_key:
+            total_row = r
+            continue
+        if k not in rows_conf:
+            continue
+        _name, rc = rows_conf[k]
+        vals = roll.get(rc['cat']) or {}
+        try:
+            bs = rc.get('bs')
+            ending_raw = (sum(_sys_value(report, x) for x in bs) if isinstance(bs, list)
+                          else _sys_value(report, bs)) if bs else float(vals.get('ending') or 0)
+        except KeyError as e:
+            out.append(dict(base, row=lab, col='', old='', new='', raw=None, status='error', expr='',
+                            message=str(e.args[0])))
+            continue
+        ending = rnd(ending_raw)
+        placed, used = {}, set()
+        for ci, h in heads.items():
+            keys = col_keys.get(_lab_key(h))
+            if keys is None or ci in (plug_col, end_col):
+                continue
+            raw = sum(float(vals.get(x) or 0) for x in keys)
+            placed[ci] = (rnd(raw), raw, ' + '.join(keys))
+            used.update(keys)
+        # 표에 열이 없는 항목 (환율변동효과 포함) → plug 열
+        plug_keys = [x for x in (col_keys.get(_lab_key(heads[plug_col]), []) if plug_col is not None else [])]
+        rest = [x for x in list(all_keys - {'ending', 'beginning'}) + ['fx_effect']
+                if x not in used and x not in plug_keys]
+        rest_amt = {x: rnd(float(vals.get(x) or 0)) for x in rest if rnd(float(vals.get(x) or 0))}
+        if plug_col is not None:
+            pk_raw = sum(float(vals.get(x) or 0) for x in plug_keys)
+            plug_val = ending - sum(v for v, _r, _e in placed.values())
+            diff = plug_val - rnd(pk_raw) - sum(rest_amt.values())
+            expr = f"기말(재무상태표) − 다른 열 합 (= {' + '.join(plug_keys) or '-'} {fmt_amount(rnd(pk_raw), 0)}"
+            if rest_amt:
+                expr += ', 표에 없는 항목: ' + ', '.join(f'{x} {fmt_amount(v, 0)}' for x, v in rest_amt.items())
+            expr += f", 단수차이 {fmt_amount(diff, 0) if diff else '0'})"
+            placed[plug_col] = (plug_val, plug_val * unit, expr)
+        foot = sum(v for v, _r, _e in placed.values())
+        for ci, (val, raw, expr) in sorted(placed.items()):
+            add(t.cell_at(r, ci), lab, ci, val, raw, expr)
+            totals[ci] = totals.get(ci, 0) + val
+        if end_col is not None:
+            msg, review = '', False
+            if plug_col is None and foot != ending:
+                review = True
+                msg = (f'열 합 {fmt_amount(foot, 0)} ≠ 기말 {fmt_amount(ending, 0)} (차이 {fmt_amount(ending - foot, 0)}'
+                       + (', 표에 없는 항목: ' + ', '.join(f'{x} {fmt_amount(v, 0)}' for x, v in rest_amt.items())
+                          if rest_amt else '') + ') — 틀에 열을 추가하거나 직접 맞춰주세요')
+            add(t.cell_at(r, end_col), lab, end_col, ending, ending_raw,
+                ' + '.join(rc['bs']) if isinstance(rc.get('bs'), list) else str(rc.get('bs') or 'ending'),
+                review, msg)
+            totals[end_col] = totals.get(end_col, 0) + ending
+    if total_row is not None:
+        tlab = next((x.text for x in total_row if x.col == 0), '합계')
+        for ci in heads:
+            if ci in totals:
+                add(t.cell_at(total_row, ci), tlab, ci, totals[ci], totals[ci] * unit, '위 행들의 합')
     return out
 
 
