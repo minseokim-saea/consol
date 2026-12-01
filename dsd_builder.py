@@ -28,6 +28,13 @@
       sum_above  — true 면 expr 대신 표에서 이 행 위의 같은 열 값 합계 (이번에 채우는 칸은 새 값,
                    확인필요 칸과 채우지 않는 칸은 틀 값). 합계 행이 표 안의 행들과 맞는다.
   group_aliases — company_master 에 없는 그룹 회사 이름 (피투자회사명 표기가 다른 경우)
+  tables[].by_name — 표 행을 시트 행과 이름으로 맞춰 채운다 (회사별 명세 표)
+      key      — 시트의 이름 열 (예: '피투자회사명')
+      cols     — {DSD 열: 계산식} (예: {'당기말/장부금액': '[장부가(KRW)]'})
+      total    — 합계 행 문구 (기본 '합계') — 각 열 = 시트 행마다 단위 반올림한 값의 합
+      aliases  — {DSD 행 문구: 시트 이름}
+      pct      — {DSD 열: [시트 열, 소수점 자리]} 비율(0.2 → 20%) 열 — 시트에 값이 있을 때만
+    DSD 행 이름이 시트에 없으면 그 열은 '-', 시트에만 있는 이름은 합계 행 위에 새 줄로 추가한다.
 """
 from __future__ import annotations
 
@@ -242,6 +249,122 @@ def load_mapping(path=None) -> dict:
         return json.load(f)
 
 
+def _plan_by_name(doc, tbl, t, sheets, default_unit) -> list[dict]:
+    """tables[].by_name — 회사별 명세 표를 시트 행과 이름으로 맞춰 채운다 (위 설명 참고)."""
+    import html as _html
+    conf = t['by_name']
+    base = {'table_id': t.get('id', ''), 'table_name': t.get('name', ''), 'review': False,
+            'sheet': t.get('sheet', '')}
+    sd = sheets.get(t.get('sheet', ''))
+    if tbl is None or sd is None:
+        return [dict(base, row='', col='', old='', new='', raw=None, status='error', expr='',
+                     message='DSD 에서 표를 찾지 못함' if tbl is None else f"시트 없음: {t.get('sheet')}")]
+    unit = t.get('unit', default_unit) or 1
+    where = t.get('where', '')
+    gk = getattr(sheets, 'group_keys', ())
+    key_col = _key(conf['key'])
+    srows = [r for r in sd.rows if not where or _match_where(r, where, gk)]
+    cols = {}
+    for h, expr in conf['cols'].items():
+        ci = tbl.find_col(h)
+        if ci is not None:
+            cols[h] = (ci, _key(expr.strip('[]')))
+
+    def rnd(v):
+        v = v if isinstance(v, (int, float)) else 0.0
+        return int(abs(v) / unit + 0.5) * (1 if v >= 0 else -1)
+
+    by_key = {}
+    for r in srows:
+        by_key.setdefault(_co_key(r.get(key_col)), []).append(r)
+    alias = {_co_key(k): _co_key(v) for k, v in (conf.get('aliases') or {}).items()}
+    total_key = _key(conf.get('total', '합계'))
+    pcts = {}
+    for h, (pcol, dec) in (conf.get('pct') or {}).items():
+        ci = tbl.find_col(h)
+        if ci is not None:
+            pcts[h] = (ci, _key(pcol), int(dec))
+
+    def pct_text(hits, pcol, dec):
+        v = next((x.get(pcol) for x in hits if isinstance(x.get(pcol), (int, float))), None)
+        return None if v is None else f'{v * 100:.{dec}f}%'
+    out, used, total_row, last_row = [], set(), None, None
+
+    def item(lab, h, cell, val, expr):
+        new = fmt_amount(val, 0)
+        it = dict(base, row=lab, col=h, old=cell.text, new=new, raw=val * unit, expr=expr, message='',
+                  dsd_table=tbl.index, _cell=cell)
+        o, n = parse_amount(it['old']), parse_amount(new)
+        it['status'] = 'ok' if (o is not None and n is not None and o == n) else 'changed'
+        return it
+
+    for r in tbl.body_rows():
+        first = next((c for c in r if c.col == 0), None)
+        lab = first.text.strip() if first is not None else ''
+        if not lab:
+            continue
+        if _key(re.sub(r'\(\*\d*\)', '', lab)) == total_key:
+            total_row = r
+            break
+        if not any(tbl.cell_at(r, ci) is not None for ci, _ in cols.values()):
+            continue                     # '시장성없는 지분증권' 같은 구분 행
+        k = alias.get(_co_key(lab), _co_key(lab))
+        hits = by_key.get(k) or []
+        if hits:
+            used.add(k)
+        last_row = r
+        for h, (ci, col) in cols.items():
+            cell = tbl.cell_at(r, ci)
+            if cell is None:
+                continue
+            val = sum(rnd(x.get(col)) for x in hits)
+            out.append(item(lab, h, cell, val, f"{conf['key']}={k or lab} [{col}]" if hits else '시트에 없음 → -'))
+        for h, (ci, pcol, dec) in pcts.items():
+            cell = tbl.cell_at(r, ci)
+            txt = pct_text(hits, pcol, dec) if hits else None
+            if cell is None or txt is None:
+                continue
+            out.append(dict(base, row=lab, col=h, old=cell.text, new=txt, raw=None, expr=f'[{pcol}]',
+                            message='', dsd_table=tbl.index, _cell=cell, _text=True,
+                            status='ok' if cell.text.strip() == txt else 'changed'))
+    # 시트에만 있는 회사 → 합계 행 위에 새 줄
+    tpl_row = last_row
+    if tpl_row is not None:
+        ri = tbl.rows.index(tpl_row)
+        a, b = tbl.row_spans[ri]
+        raw_tpl = doc.raw_span(a, b)
+        tri = tbl.rows.index(total_row) if total_row is not None else ri + 1
+        pos = tbl.row_spans[tri][0] if tri < len(tbl.row_spans) else b
+        nxt = tbl.row_spans[ri + 1][0] if ri + 1 < len(tbl.row_spans) else b
+        sep = doc.text[b:nxt] if nxt > b else '\n'
+        for k, hits in by_key.items():
+            if k in used:
+                continue
+            name = re.sub(r'\(\*\d*\)', '', str(hits[0].get(key_col) or '')).strip()
+            content = {0: _html.escape(name, quote=False)}
+            for h, (ci, col) in cols.items():
+                content[ci] = fmt_amount(sum(rnd(x.get(col)) for x in hits), 0)
+            for h, (ci, pcol, dec) in pcts.items():
+                content[ci] = pct_text(hits, pcol, dec) or '-'
+            it_cols = iter([c.col for c in tpl_row])
+            new_row = re.sub(r'(<T[DE][^>]*>)(.*?)(</T[DE]>)',
+                             lambda m: m.group(1) + content.get(next(it_cols), '-') + m.group(3),
+                             raw_tpl, flags=re.S)
+            new_row = re.sub(r'ACODE="[^"]*"', 'ACODE=""', new_row)
+            vals = ', '.join(f"{h} {content[ci]}" for h, (ci, _c) in cols.items())
+            out.append(dict(base, row=name, col='줄 추가', old='', new=vals, raw=None, status='changed',
+                            expr=f"{conf['key']}={name} (틀에 없는 회사)", dsd_table=tbl.index,
+                            message='틀 DSD 에 없는 회사 — 합계 위에 줄을 추가합니다 (지분율·주석표시는 직접 확인)',
+                            _insert=(pos, new_row + sep)))
+    # 합계 = 시트 행마다 반올림한 값의 합 (표에 넣은 줄들의 합과 같다)
+    if total_row is not None:
+        for h, (ci, col) in cols.items():
+            cell = tbl.cell_at(total_row, ci)
+            if cell is not None:
+                out.append(item('합계', h, cell, sum(rnd(x.get(col)) for x in srows), f'시트 합계 [{col}]'))
+    return out
+
+
 def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
     """칸별 결과 목록. status: ok(같음) / changed(바뀜) / error."""
     out = []
@@ -251,6 +374,13 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
     for t in mapping.get('tables', []):
         base = {'table_id': t.get('id', ''), 'table_name': t.get('name', '')}
         tbl = doc.find_table(t['anchor'], int(t.get('nth', 1)), t.get('caption', ''))
+        if t.get('by_name'):
+            try:
+                out += _plan_by_name(doc, tbl, t, sheets, default_unit)
+            except Exception as e:  # noqa: BLE001
+                out.append(dict(base, row='', col='', old='', new='', raw=None, status='error',
+                                review=False, expr='', message=str(e)))
+            continue
         planned = {}                     # 칸 → 이 표에서 앞서 계산한 결과 (sum_above 용)
         for c in t.get('cells', []):
             item = dict(base, row=c['row'], col=c['col'], old='', new='', raw=None,
