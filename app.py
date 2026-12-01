@@ -9296,6 +9296,10 @@ def dsd_report_preview():
                                                   prior_ctx=pctx, prior_mode=pm)['rows']
                            for st in ('BS', 'PL', 'CF')}
                 fs_rows['SUBS'] = _dsd_sub_values(ctx)
+                # 주석 5.2 매도가능증권 변동 — 주석합산 A2-2 '연결조정 반영 후' (없으면 합계)
+                a2r = all_aggs.get('a2_securities_roll') or {}
+                fs_rows['A2ROLL'] = ((a2r.get('consol_adj') or {}).get('adjusted_krw')
+                                     or a2r.get('totals_by_item_krw') or {})
                 fs_path.write_text(json.dumps(fs_rows, ensure_ascii=False, default=str),
                                    encoding='utf-8')
         roll, pinfo, results = _dsd_prepare(doc, period, notes_path, fs_rows,

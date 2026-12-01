@@ -173,6 +173,99 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
     if report.get('SUBS'):
         out += plan_subs(doc, report['SUBS'], mapping.get('subsidiaries') or {})
     out += plan_notes(doc, report, mapping.get('notes') or [])
+    if report.get('A2ROLL') and mapping.get('afs_roll'):
+        out += plan_afs_roll(doc, report, mapping['afs_roll'])
+    return out
+
+
+def plan_afs_roll(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
+    """주석 '매도가능증권 변동내역' 당기 열 — 주석합산 A2 2. 유가증권 증감내역의 '연결조정 반영 후' 줄(원).
+
+    conf (dsd_fs_mapping.json afs_roll):
+      rows   : {DSD 행 문구: [A2-2 항목 키 ...]}  (값 = 항목 합, 표 단위로 반올림)
+      plug   : 차액을 넣는 행 — 문구가 이 글자로 끝나는 행 (기본 '등', 예: '사업결합에 의한 증가 등')
+      ending : 기말 행 문구, bs : 기말 = 보고용 재무제표 줄 ('BS:매도가능증권')
+    기말은 항상 재무상태표 금액. plug 행 = 기말 − (다른 행 합) 이라 단수차이·환율변동효과가 여기 모인다.
+    틀에 없는 행의 금액도 plug 행에 더한다."""
+    roll = report.get('A2ROLL') or {}
+    t = doc.find_table(conf['anchor'], int(conf.get('nth', 1)), conf.get('caption', ''))
+    base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''),
+            'sheet': '주석합산 A2-2 (연결조정 반영 후)', 'review': False}
+    if t is None:
+        return [dict(base, row='', col=conf.get('col', ''), old='', new='', raw=None, status='error',
+                     expr='', message='DSD 에서 표를 찾지 못함')]
+    ci = t.find_col(conf.get('col', '당기'))
+    if ci is None:
+        return [dict(base, row='', col=conf.get('col', ''), old='', new='', raw=None, status='error',
+                     expr='', message='열 을(를) 찾지 못함')]
+    unit = _unit_of(t)
+
+    def rnd(x):
+        return int(abs(x) / unit + 0.5) * (1 if x >= 0 else -1)
+
+    def row_cell(label):
+        want = _lab_key(label)
+        for r in t.body_rows():
+            if any(x.col < ci and _lab_key(x.text) == want for x in r):
+                return t.cell_at(r, ci), next((x.text for x in r if x.col == 0), label)
+        return None, label
+
+    plug_suffix = conf.get('plug', '등')
+    plug_cell, plug_lab = None, ''
+    for r in t.body_rows():
+        lab = next((x.text for x in r if x.col == 0), '')
+        if _lab_key(lab).endswith(plug_suffix):
+            plug_cell, plug_lab = t.cell_at(r, ci), lab
+            break
+    end_cell, end_lab = row_cell(conf.get('ending', '기말금액'))
+    try:
+        ending_raw = _sys_value(report, conf.get('bs', 'BS:매도가능증권'))
+    except KeyError as e:
+        return [dict(base, row=conf.get('ending', '기말금액'), col=conf.get('col', ''), old='', new='',
+                     raw=None, status='error', expr='', message=str(e.args[0]))]
+    ending = rnd(ending_raw)
+
+    out, used, missing = [], 0, []
+
+    def add(cell, lab, val, raw, expr):
+        it = dict(base, row=lab, col=conf.get('col', '당기'), old=cell.text if cell is not None else '',
+                  new=fmt_amount(val, 0), raw=raw, expr=expr, message='', status='error')
+        if cell is None:
+            it['message'] = '행 을(를) 찾지 못함'
+        else:
+            it['dsd_table'] = t.index
+            it['_cell'] = cell
+            o, n = parse_amount(it['old']), parse_amount(it['new'])
+            it['status'] = 'ok' if (o is not None and n is not None and o == n) else 'changed'
+        out.append(it)
+
+    plug_keys = []
+    for label, keys in (conf.get('rows') or {}).items():
+        raw = sum(float(roll.get(k) or 0) for k in keys)
+        if _lab_key(label).endswith(plug_suffix):
+            plug_keys = keys
+            continue
+        cell, lab = row_cell(label)
+        if cell is None:
+            if rnd(raw):
+                missing.append(f'{label} {fmt_amount(rnd(raw), 0)}')
+            continue
+        val = rnd(raw)
+        used += val
+        add(cell, lab, val, raw, ' + '.join(keys))
+    plug_val = ending - used
+    plug_raw = sum(float(roll.get(k) or 0) for k in plug_keys)
+    expr = f"기말(재무상태표) − 다른 행 합 (= {' + '.join(plug_keys)} {fmt_amount(rnd(plug_raw), 0)}"
+    diff = plug_val - rnd(plug_raw)
+    if missing:
+        expr += f", 틀에 없는 행: {', '.join(missing)}"
+    expr += f", 단수차이 {fmt_amount(diff, 0) if diff else '0'})"
+    if plug_cell is None:
+        out.append(dict(base, row=f'…{plug_suffix}', col=conf.get('col', ''), old='', new='', raw=None,
+                        status='error', expr=expr, message=f"'{plug_suffix}'(으)로 끝나는 행을 찾지 못함"))
+    else:
+        add(plug_cell, plug_lab, plug_val, plug_val * unit, expr)
+    add(end_cell, end_lab, ending, ending_raw, conf.get('bs', 'BS:매도가능증권'))
     return out
 
 
