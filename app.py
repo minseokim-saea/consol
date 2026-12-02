@@ -60,6 +60,7 @@ from note_aggregate import (
     extract_a5_lease_pl, build_a5_lease_pl_excel,
     extract_a6_derivatives, build_a6_derivatives_excel,
     extract_a7_equity_method, build_a7_equity_method_excel,
+    extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS,
     build_all_in_one_excel,
     extract_l2_verification,
     extract_l2_long_term_borrowings, build_l2_long_term_borrowings_excel,
@@ -5562,6 +5563,90 @@ _A7_TYPE_LABELS = {'subsidiary': '종속회사 (Subsidiaries)',
                    'other':      '기타지분법 (Other Equity Method)'}
 
 
+@app.route('/admin/note-aggregate/f1-ppe')
+@require_permission('note.aggregate')
+def admin_note_aggregate_f1_ppe():
+    """F1 1. 유형자산 변동 — 연결정산표에 포함되는 회사 패키지의 CF4 시트 1. 취득가액 / 2. 감가상각누계액 /
+    3. 손상차손누계액 변동표를 계정(코드)별로 합산.
+    환율: 기초=전기말 spot / 변동=avg / 기말=당기말 spot, 환율변동효과 = 기말 − (기초 + Σ 변동)."""
+    year = (request.args.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    import time as _time
+    gmap, _order = _company_group_map(year)
+    files = [f for f in _collect_files_for_year(year) if _norm_co(f.get('company')) in gmap]
+    central_current = _get_current_fx_for_period(year)
+    central_prior = _get_prior_fx_for_period(year)
+
+    def _process(f):
+        path, company = f.get('path'), f.get('company')
+        if not path or not company:
+            return None
+        ex = f.get('extracted') or {}
+        currency = (ex.get('currency') or 'KRW').strip().upper() or 'KRW'
+        if currency == 'KRW':
+            prior_spot = avg = spot = 1.0
+        else:
+            cc = central_current.get(currency) or {}
+            cp = central_prior.get(currency) or {}
+            spot = cc.get('spot') or ex.get('fx_spot_current') or 0
+            avg = cc.get('avg') or ex.get('fx_avg') or 0
+            prior_spot = cp.get('spot') or ex.get('fx_spot_prior') or 0
+        t0 = _time.time()
+        res = extract_f1_ppe(path)
+        print(f'[주석합산 F1-1] {company} - {_time.time() - t0:.1f}초', flush=True)
+        return dict(res, company=company, currency=currency, prior_spot=prior_spot, avg=avg, spot=spot)
+
+    valid = [f for f in files if f.get('path') and f.get('company')]
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(valid)))) as exr:
+        per_company = [r for r in exr.map(_process, valid) if r is not None]
+
+    sec_label = {k: l for k, l, _re in F1_SECTIONS}
+    sec_order = [k for k, _l, _re in F1_SECTIONS]
+    all_keys = [k for k, _l in F1_COLS]
+    agg_rows, detail, with_data = {}, [], 0
+    for co in sorted(per_company, key=lambda c: c['company'] or ''):
+        if co.get('error') or not co.get('sheet_found'):
+            continue
+        lines = [ln for ln in co.get('lines') or [] if any(ln.get(k) for k in all_keys)]
+        if not lines:
+            continue
+        with_data += 1
+        ps, av, sp = co['prior_spot'] or 0, co['avg'] or 0, co['spot'] or 0
+        for ln in lines:
+            d = {'company': co['company'], 'currency': co['currency'], 'section': ln['section'],
+                 'section_label': sec_label[ln['section']], 'code': ln['code'], 'name': ln['name'],
+                 'prior_spot': ps, 'avg_rate': av, 'spot': sp}
+            for k in all_keys:
+                d[f'local_{k}'] = ln.get(k) or 0.0
+                rate = ps if k == 'beginning' else sp if k == 'ending' else av
+                d[f'krw_{k}'] = (ln.get(k) or 0.0) * rate
+            d['krw_fx_effect'] = d['krw_ending'] - (d['krw_beginning'] + sum(d[f'krw_{k}'] for k in F1_VAR_KEYS))
+            detail.append(d)
+            a = agg_rows.setdefault((ln['section'], ln['code']), {'code': ln['code'], 'name': ln['name'],
+                                                                  'companies': 0})
+            a['companies'] += 1
+            for k in all_keys + ['fx_effect']:
+                a[f'krw_{k}'] = a.get(f'krw_{k}', 0.0) + d[f'krw_{k}']
+
+    sections = []
+    for sk in sec_order:
+        rows = [v for (s, _c), v in agg_rows.items() if s == sk]
+        rows.sort(key=lambda r: r['code'])
+        used = [k for k in all_keys if k in ('beginning', 'ending') or any(abs(r.get(f'krw_{k}') or 0) >= 0.5 for r in rows)]
+        total = {f'krw_{k}': sum(r.get(f'krw_{k}') or 0 for r in rows) for k in all_keys + ['fx_effect']}
+        sections.append({'key': sk, 'label': sec_label[sk], 'rows': rows, 'total': total,
+                         'cols': [[k, l] for k, l in F1_COLS if k in used]})
+    errors = [{'company': c['company'], 'reason': c.get('error') or 'CF4 시트 없음'}
+              for c in per_company if c.get('error') or not c.get('sheet_found')]
+    agg = {'year': year, 'scanned': len(per_company), 'with_data_count': with_data,
+           'sections': sections, 'detail': detail, 'errors': errors,
+           'rate_policy': {'beginning': '전기말 spot', 'variance': '당기 avg', 'ending': '당기말 spot',
+                           'fx_effect': '기말 - (기초 + 변동분)'}}
+    _attach_l4_excel(agg, year, build_f1_ppe_excel, 'F1_유형자산변동', 'F1-1')
+    return jsonify(agg)
+
+
 @app.route('/admin/note-aggregate/a7-equity-method')
 @require_permission('note.aggregate')
 def admin_note_aggregate_a7_equity_method():
@@ -7459,6 +7544,7 @@ _NOTE_AGGREGATE_SECTIONS = [
     ('a5_lease_pl',              'a5-lease-pl'),
     ('a6_derivatives',           'a6-derivatives'),
     ('a7_equity_method',         'a7-equity-method'),
+    ('f1_ppe',                   'f1-ppe'),
 ]
 
 

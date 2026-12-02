@@ -219,6 +219,12 @@
             A7 지분법투자<span class="badge">1</span>
           </button>
         </li>
+        <li class="nav-item">
+          <button class="nav-link" data-sheet="F1" type="button"
+                  onclick="selectSheet('F1')">
+            F1 유형자산<span class="badge">1</span>
+          </button>
+        </li>
         <li class="nav-section">법인세</li>
         <li class="nav-item">
           <button class="nav-link" data-sheet="TX" type="button"
@@ -646,6 +652,21 @@
           </div>
         </div>
 
+        <!-- F1 탭 -->
+        <div class="sheet-pane" id="tabF1" style="display:none;">
+          <div class="agg-list-group">
+            <button type="button" class="agg-item" id="aggF1PPE"
+                    onclick="selectAgg('f1-ppe')">
+              <span class="agg-key">1</span>
+              <i class="bi bi-building agg-icon"></i>
+              <div class="flex-grow-1">
+                <div class="agg-title">유형자산 변동 (CF4)</div>
+                <div class="agg-desc">연결정산표 회사 패키지 CF4 시트 — 취득가액·감가상각누계액·손상차손누계액 변동을 계정별로 합산 (기초=전기말 Spot / 변동=Avg / 기말=당기말 Spot, 환율변동효과 별도).</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
         <!-- TX 탭 -->
         <div class="sheet-pane" id="tabTX" style="display:none;">
           <div class="agg-list-group">
@@ -810,6 +831,7 @@ const AGG_ITEM_ID = {
   'a5-lease-pl':             'aggA5PL',
   'a6-derivatives':          'aggA6DV',
   'a7-equity-method':        'aggA7EM',
+  'f1-ppe':                  'aggF1PPE',
   'tx-deferred-tax-changes': 'aggTXDTC',
   'tx-income-tax-breakdown': 'aggTXBR',
   'tx-equity-deferred-tax':  'aggTXEQ',
@@ -906,6 +928,7 @@ async function runAgg() {
     else if (selected === 'a5-lease-pl') renderA5LeasePL(data);
     else if (selected === 'a6-derivatives') renderA6Derivatives(data);
     else if (selected === 'a7-equity-method') renderA7EquityMethod(data);
+    else if (selected === 'f1-ppe') renderF1Ppe(data);
     else if (selected === 'tx-deferred-tax-changes') renderTXDeferredChanges(data);
     else if (selected === 'tx-income-tax-breakdown') renderTXIncomeBreakdown(data);
     else if (selected === 'tx-equity-deferred-tax') renderTXEquityDeferred(data);
@@ -1757,6 +1780,114 @@ function renderA3IpRoll(data) {
     ],
     emptyMsg: '연결정산표 회사 패키지의 WCF 시트에 투자부동산(1210301·1210302·1210391) 행 값이 있는 회사가 없습니다.',
   });
+}
+
+function renderF1Ppe(data) {
+  const area = document.getElementById('resultArea');
+  const sections = data.sections || [];
+  const errBlock = (data.errors && data.errors.length)
+    ? `<div class="errors-block">
+         <strong><i class="bi bi-exclamation-triangle me-1"></i>경고</strong>
+         <span class="small text-muted ms-2">CF4 시트 없음 또는 읽기 실패 ${data.errors.length}건</span>
+         <ul class="mb-0 mt-1 small">
+           ${data.errors.map(e => `<li>${escHtml(e.company)} — ${escHtml(e.reason)}</li>`).join('')}
+         </ul>
+       </div>` : '';
+  const dlBtn = data.download_url
+    ? `<a class="btn btn-sm btn-success ms-2" href="${escHtml(data.download_url)}">
+         <i class="bi bi-file-earmark-excel me-1"></i>엑셀 다운로드</a>` : '';
+  const endOf = (k) => ((sections.find(s => s.key === k) || {}).total || {}).krw_ending || 0;
+  const summary = `
+    <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
+      <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
+      <span><i class="bi bi-pencil-square me-1"></i>입력 <strong>${data.with_data_count || 0}</strong>개사</span>
+      <span>취득가액 기말 <strong>${fmtNum(endOf('cost'), 0)}</strong></span>
+      <span>감가상각누계액 기말 <strong>${fmtNum(endOf('accum_dep'), 0)}</strong></span>
+      <span>손상차손누계액 기말 <strong>${fmtNum(endOf('accum_imp'), 0)}</strong></span>
+      <span>장부금액 <strong class="text-warning">${fmtNum(endOf('cost') + endOf('accum_dep') + endOf('accum_imp'), 0)}</strong></span>
+      <span class="ms-auto d-flex align-items-center gap-2">
+        <span class="text-muted small">결산기간: ${escHtml(data.year)}</span>${dlBtn}
+      </span>
+    </div>
+    <div class="alert alert-info py-2 px-3 mb-3 small">
+      <i class="bi bi-info-circle me-1"></i><strong>환율 정책:</strong>
+      기초금액 = <code>전기말 spot</code>, 변동 항목 = <code>당기 avg</code>, 기말금액 = <code>당기말 spot</code>,
+      환율변동효과 = <code>기말 - (기초 + 변동분)</code>. 금액은 모두 KRW.
+    </div>`;
+  if (!sections.some(s => (s.rows || []).length)) {
+    area.innerHTML = summary + errBlock + `
+      <div class="card"><div class="empty-state">
+        <i class="bi bi-inbox"></i>
+        <h5 class="mt-2 mb-1">입력된 데이터가 없습니다</h5>
+        <p class="mb-0">연결정산표 회사 패키지의 CF4 시트에 유형자산 변동 값이 있는 회사가 없습니다.</p>
+      </div></div>`;
+    return;
+  }
+  const secBlock = (s, i) => {
+    const cols = s.cols.slice(0, -1).concat([['fx_effect', '환율변동효과']]).concat(s.cols.slice(-1));
+    const cell = (r, k, strong) => `<td class="num ${k === 'fx_effect' ? 'text-info' : ''} ${k === 'ending' ? 'num-krw' : ''}">${
+      strong ? '<strong>' : ''}${fmtNum(r['krw_' + k] || 0, 0)}${strong ? '</strong>' : ''}</td>`;
+    return `
+    <div class="category-block">
+      <div class="category-head">
+        <span class="category-key">${i + 1}</span>
+        <span class="category-name">${escHtml(s.label)} 변동 (KRW)</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr>
+            <th>코드</th><th>계정과목</th><th class="num">회사 수</th>
+            ${cols.map(([_k, l]) => `<th class="num">${escHtml(l)}</th>`).join('')}
+          </tr></thead>
+          <tbody>
+            ${(s.rows || []).map(r => `<tr>
+              <td>${escHtml(r.code)}</td><td>${escHtml(r.name)}</td><td class="num text-muted">${r.companies || 0}</td>
+              ${cols.map(([k]) => cell(r, k, false)).join('')}
+            </tr>`).join('')}
+            <tr class="table-light">
+              <td></td><td><strong>합계</strong></td><td></td>
+              ${cols.map(([k]) => cell(s.total || {}, k, true)).join('')}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+  };
+  const det = data.detail || [];
+  const detailBlock = `
+    <details class="category-block">
+      <summary class="category-head" style="cursor:pointer">
+        <span class="category-key">회사별</span>
+        <span class="category-name">회사별 명세 (${det.length}줄) — 펼쳐 보기</span>
+      </summary>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr>
+            <th>회사</th><th>통화</th><th>구분</th><th>코드</th><th>계정과목</th>
+            <th class="num">기초(KRW)</th><th class="num">변동 합(KRW)</th>
+            <th class="num">환율변동효과</th><th class="num">기말(KRW)</th>
+            <th class="num">전기말<br>Spot</th><th class="num">당기<br>Avg</th><th class="num">당기말<br>Spot</th>
+          </tr></thead>
+          <tbody>
+            ${det.map(d => {
+              const v = Object.keys(d).filter(k => k.startsWith('krw_') && !['krw_beginning', 'krw_ending', 'krw_fx_effect'].includes(k))
+                         .reduce((a, k) => a + (d[k] || 0), 0);
+              return `<tr>
+                <td>${escHtml(d.company)}</td><td><span class="badge-cur">${escHtml(d.currency)}</span></td>
+                <td>${escHtml(d.section_label)}</td><td>${escHtml(d.code)}</td><td>${escHtml(d.name)}</td>
+                <td class="num">${fmtNum(d.krw_beginning || 0, 0)}</td><td class="num">${fmtNum(v, 0)}</td>
+                <td class="num text-info">${fmtNum(d.krw_fx_effect || 0, 0)}</td>
+                <td class="num num-krw">${fmtNum(d.krw_ending || 0, 0)}</td>
+                <td class="num text-muted">${d.prior_spot ? fmtNum(d.prior_spot, 4) : ''}</td>
+                <td class="num text-muted">${d.avg_rate ? fmtNum(d.avg_rate, 4) : ''}</td>
+                <td class="num text-muted">${d.spot ? fmtNum(d.spot, 4) : ''}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </details>`;
+  area.innerHTML = summary + errBlock + sections.map(secBlock).join('') + detailBlock;
 }
 
 function renderL3Severance(data) {

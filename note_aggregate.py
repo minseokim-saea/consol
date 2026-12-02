@@ -1137,6 +1137,187 @@ def extract_a3_ip_roll(file_path, sheet_name='WCF', max_row_scan=600):
     return {'sheet_found': True, 'items': total, 'cats': cats, 'error': None}
 
 
+# ─── F1 유형자산 변동 (CF4 시트) ──────────────────────────────────────────
+# (키, 이름, 섹션 제목 정규식(A열))
+F1_SECTIONS = [
+    ('cost',      '취득가액',       re.compile(r'^\s*1\s*\.\s*취득가액')),
+    ('accum_dep', '감가상각누계액', re.compile(r'^\s*2\s*\.\s*감가상각누계액')),
+    ('accum_imp', '손상차손누계액', re.compile(r'^\s*3\s*\.\s*손상차손누계액')),
+]
+# 열 키 (표시 순서) — 기초/기말 외는 변동(avg 환율)
+F1_COLS = [
+    ('beginning', '기초'), ('acquisition', '취득'), ('disposal', '처분/폐기'),
+    ('cip_transfer', '건설중인자산대체'), ('subsidy', '국고보조금수령'), ('depreciation', '감가상각'),
+    ('impairment', '손상'), ('reversal', '손상환입'), ('translation_bc', '해외사업환산/사업결합'),
+    ('others', '기타변동'), ('ending', '기말'),
+]
+F1_VAR_KEYS = [k for k, _ in F1_COLS if k not in ('beginning', 'ending')]
+
+
+def _f1_col_key(header):
+    """CF4 머리글 → 열 키."""
+    h = re.sub(r'\s+', '', str(header or ''))
+    if not h:
+        return None
+    if h.startswith('기초'):                     # 기초잔액 · 기초수정(일부 패키지) 모두 기초
+        return 'beginning'
+    if h.startswith('기말'):
+        return 'ending'
+    if '건설중인자산대체' in h:
+        return 'cip_transfer'
+    if '국고보조금' in h:
+        return 'subsidy'
+    if h.startswith('손상환입') or h.startswith('(Reverse'):
+        return 'reversal'
+    if h.startswith('손상'):
+        return 'impairment'
+    if h.startswith('감가상각'):
+        return 'depreciation'
+    if h.startswith('처분'):
+        return 'disposal'
+    if h.startswith('취득'):
+        return 'acquisition'
+    if '해외사업환산' in h:
+        return 'translation_bc'
+    if h.startswith('기타변동'):
+        return 'others'
+    return None
+
+
+def extract_f1_ppe(file_path, sheet_name='CF4', max_row_scan=90):
+    """CF4(CF정보-유형자산) 시트 1~3번 변동표를 계정(코드)별로 읽는다 (로컬 통화).
+
+    섹션마다 A열 제목('1. 취득가액 변동' 등) 아래 B열='Code' 머리글 행을 찾고, 그 아래 B열에
+    계정코드가 있는 행을 읽는다 (코드가 없는 합계 행에서 멈춤). 열은 머리글 이름으로 맞춘다 (D~L열).
+    감가상각누계액은 같은 코드가 비용구분(SGA/MF)별로 두 줄이라 코드별로 더한다.
+    '기초수정' 열이 끼어 있는 패키지는 기말이 한 칸 밀리므로, 머리글로 기말 열까지 읽고 기초수정은 기초에 더한다.
+    반환: {'sheet_found', 'error', 'lines': [{'section','code','name', 값...}]}"""
+    rows_data, err = _load_sheet_rows(file_path, sheet_name, max_row_scan, max_col=16)
+    if err:
+        return {'sheet_found': False, 'lines': [], 'error': err}
+    if rows_data is None:
+        return {'sheet_found': False, 'lines': [], 'error': None}
+
+    def num(v):
+        if isinstance(v, bool):
+            return 0.0
+        if isinstance(v, (int, float)):
+            return float(v)
+        try:
+            return float(str(v).replace(',', '').strip())
+        except (TypeError, ValueError):
+            return 0.0
+
+    def code_of(v):
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        s = str(v).strip() if v is not None else ''
+        return s if s.isdigit() else ''
+
+    rows = sorted(rows_data)
+    lines = []
+    for sec_key, _label, title_re in F1_SECTIONS:
+        start = next((r for r in rows if title_re.search(str(rows_data[r].get(1) or ''))), None)
+        if start is None:
+            continue
+        hdr = next((r for r in rows if r > start and str(rows_data[r].get(2) or '').strip().lower() == 'code'), None)
+        if hdr is None:
+            continue
+        colmap = {}
+        for c in sorted(rows_data[hdr]):
+            if c < 4:
+                continue
+            k = _f1_col_key(rows_data[hdr][c])
+            if k and (k == 'beginning' or k not in colmap.values()):
+                colmap[c] = k
+            if k == 'ending':                     # 기말 뒤(FS·Diff 검증 열)는 읽지 않음
+                break
+        by_code = {}
+        seen = False
+        for r in rows:
+            if r <= hdr:
+                continue
+            v = rows_data[r]
+            if v.get(1) not in (None, ''):          # 다음 섹션 제목
+                break
+            code = code_of(v.get(2))
+            if not code:
+                if seen:
+                    break
+                continue
+            seen = True
+            ln = by_code.setdefault(code, {'section': sec_key, 'code': code,
+                                           'name': str(v.get(3) or '').strip(),
+                                           **{k: 0.0 for k, _ in F1_COLS}})
+            for c, k in colmap.items():
+                ln[k] += num(v.get(c))
+        lines += list(by_code.values())
+    return {'sheet_found': True, 'lines': lines, 'error': None}
+
+
+def build_f1_ppe_excel(agg_data, output_path):
+    """F1 1. 유형자산 변동 합산 엑셀 — '합계' 시트(섹션별 계정 KRW) + '회사별' 시트."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '합계'
+    ws.cell(1, 1, 'F1 1. 유형자산 변동 합산 (CF4 · 기초=전기말Spot / 변동=Avg / 기말=당기말Spot)').font = _XL_TITLE
+    ws.cell(2, 1, f"결산기간 {agg_data.get('year')} · 스캔 {agg_data.get('scanned') or 0}개사 · "
+                  f"입력 {agg_data.get('with_data_count') or 0}개사").font = _XL_DATA
+    r = 4
+    for sec in agg_data.get('sections') or []:
+        cols = [(k, l) for k, l in sec['cols']] + [('fx_effect', '환율변동효과')]
+        cols = cols[:-2] + [cols[-1], cols[-2]]          # 환율변동효과를 기말 앞에
+        ws.cell(r, 1, sec['label']).font = _XL_SEC_FONT
+        ws.cell(r, 1).fill = _XL_SEC_FILL
+        r += 1
+        heads = ['코드', '계정과목'] + [l for _k, l in cols]
+        for j, h in enumerate(heads, 1):
+            c = ws.cell(r, j, h)
+            c.font = _XL_HDR_FONT; c.fill = _XL_HDR_FILL
+            c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        r += 1
+        for row in list(sec.get('rows') or []) + [dict(sec.get('total') or {}, code='', name='합계')]:
+            ws.cell(r, 1, row.get('code')).font = _XL_DATA
+            ws.cell(r, 2, row.get('name')).font = _XL_DATA
+            for j, (k, _l) in enumerate(cols, 3):
+                c = ws.cell(r, j, row.get(f'krw_{k}') or 0)
+                c.number_format = _XL_NUM_FMT
+                c.font = _XL_TOTAL_FONT if row.get('name') == '합계' else _XL_DATA
+                if row.get('name') == '합계':
+                    c.fill = _XL_TOTAL_FILL
+            r += 1
+        r += 1
+    ws.column_dimensions['A'].width = 11
+    ws.column_dimensions['B'].width = 26
+    for j in range(3, 16):
+        ws.column_dimensions[get_column_letter(j)].width = 17
+
+    ws2 = wb.create_sheet('회사별')
+    heads = ['회사', '통화', '구분', '코드', '계정과목', '전기말 Spot', '당기 Avg', '당기말 Spot'] + \
+            [f'{l}(로컬)' for _k, l in F1_COLS] + [f'{l}(KRW)' for _k, l in F1_COLS] + ['환율변동효과(KRW)']
+    for j, h in enumerate(heads, 1):
+        c = ws2.cell(1, j, h)
+        c.font = _XL_HDR_FONT; c.fill = _XL_HDR_FILL
+        c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    for i, d in enumerate(agg_data.get('detail') or [], 2):
+        vals = [d.get('company'), d.get('currency'), d.get('section_label'), d.get('code'), d.get('name'),
+                d.get('prior_spot'), d.get('avg_rate'), d.get('spot')] + \
+               [d.get(f'local_{k}') or 0 for k, _l in F1_COLS] + [d.get(f'krw_{k}') or 0 for k, _l in F1_COLS] + \
+               [d.get('krw_fx_effect') or 0]
+        for j, v in enumerate(vals, 1):
+            c = ws2.cell(i, j, v)
+            c.font = _XL_DATA
+            if j >= 9:
+                c.number_format = _XL_NUM_FMT
+            elif 6 <= j <= 8:
+                c.number_format = _XL_RATE_FMT
+    ws2.freeze_panes = 'F2'
+    for j in range(1, len(heads) + 1):
+        ws2.column_dimensions[get_column_letter(j)].width = 24 if j in (1, 5) else 15
+    wb.save(output_path)
+    return output_path
+
+
 def _load_sheet_rows(file_path, sheet_name, max_row_scan=200, max_col=10):
     """임의 시트 행 데이터 로드 (zipfile/xml stream).
 
@@ -6469,7 +6650,7 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             'a4_construction_balance', 'a4_construction_profit', 'a4_contract_balance',
             'a5_rou_changes', 'a5_lease_pl',
             'a6_derivatives',
-            'a7_equity_method'
+            'a7_equity_method', 'f1_ppe'
     """
     wb = Workbook()
     wb.remove(wb.active)
@@ -6783,6 +6964,31 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             col_defs, agg.get('rows') or [])
         sections_meta.append((sheet, '사외적립자산 운용사', 'KRW 합계',
                               agg.get('grand_total_krw') or 0))
+
+    # ─── F1 1. 유형자산 변동 (CF4) ───────────────────────────
+    agg = all_aggs.get('f1_ppe') or {}
+    if agg:
+        sheet = 'F1_1_유형자산변동'
+        col_defs = [('구분', 14, 'section_label', 'text'), ('코드', 11, 'code', 'text'),
+                    ('계정과목', 26, 'name', 'text')]
+        for k, lbl in F1_COLS[:-1]:
+            col_defs.append((f'{lbl}(KRW)', 17, f'krw_{k}', 'num'))
+        col_defs.append(('환율변동효과(KRW)', 17, 'krw_fx_effect', 'num'))
+        col_defs.append(('기말(KRW)', 17, 'krw_ending', 'num'))
+        rows_all = []
+        for sec in agg.get('sections') or []:
+            for row in sec.get('rows') or []:
+                rows_all.append(dict(row, section_label=sec['label']))
+            rows_all.append(dict(sec.get('total') or {}, section_label=sec['label'], code='', name='소계'))
+        _aio_write_section(wb, sheet, 'F1 1. 유형자산 변동 (CF4 · 기초=전기말Spot / 변동=Avg / 기말=당기말Spot)',
+            [('결산기간', agg.get('year'), 'text'),
+             ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
+             ('입력 회사 수', agg.get('with_data_count') or 0, 'int')]
+            + [(f"{s['label']} 기말 KRW", (s.get('total') or {}).get('krw_ending') or 0, 'num')
+               for s in agg.get('sections') or []],
+            col_defs, rows_all)
+        sections_meta.append((sheet, '유형자산 변동', '취득가액 기말 KRW',
+                              ((agg.get('sections') or [{}])[0].get('total') or {}).get('krw_ending') or 0))
 
     # ─── TX 시트 — 법인세 합산 (1 / 3 / 3-1 / 4 / 5 / 5-1) ─────
     def _add_tx_pivot_sheet(key, sheet_name, title, item_keys, item_lbls,
