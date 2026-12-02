@@ -4880,7 +4880,7 @@ def admin_note_aggregate_a3_investment_pl():
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'A3 시트 없음'} for r in errors],
     }
-    _a3_pl_attach_consol_adj(agg_data, year)
+    _a3_pl_attach_cash_dep(agg_data, year)
 
     download_url = None
     excel_filename = None
@@ -4902,28 +4902,41 @@ def admin_note_aggregate_a3_investment_pl():
 A3_PL_DEP_CODES = ('4300304', '5300304')      # 투자부동산상각비 (판관비 / 매출원가)
 
 
-def _a3_pl_attach_consol_adj(agg, year):
-    """A3 1. 투자부동산 관련 손익 — 감가상각비에 연결조정분개(모든 연결그룹, 조정·내부거래)의
-    투자부동산상각비(4300304·5300304) 반영.
-      분개 순액 = 차변 − 대변 (비용 증가 +).  A3 시트는 감가상각비를 음수(비용)로 적으므로
-      감가상각비 조정 = −분개 순액.
-    extra_rows 의 '연결조정' 줄은 엑셀·통합엑셀(→ DART 7.2 열 합계)에 회사 행처럼 들어간다."""
-    by_code = {c: _journal_code_net(year, c)[0] for c in A3_PL_DEP_CODES}
-    net = sum(by_code.values())
-    dep_adj = -net
-    tot = agg.get('totals_by_item_krw') or {}
-    adjusted = dict(tot)
-    adjusted['depreciation'] = (tot.get('depreciation') or 0) + dep_adj
-    adjusted['total'] = (tot.get('total') or 0) + dep_adj
-    agg['consol_adj'] = {'codes': list(A3_PL_DEP_CODES), 'journal_net_by_code': by_code,
-                         'journal_net': net, 'depreciation': dep_adj}
-    agg['adjusted_totals_krw'] = adjusted
-    agg['adjusted_grand_total_krw'] = (agg.get('grand_total_krw') or 0) + dep_adj
-    row = {'company': '연결조정 (투자부동산상각비 ' + '·'.join(A3_PL_DEP_CODES) + ')', 'currency': ''}
-    for k in ('rental_revenue', 'operating_expenses', 'depreciation', 'fv_change', 'others'):
-        row[f'krw_{k}'] = dep_adj if k == 'depreciation' else 0.0
-    row['krw_total'] = dep_adj
-    agg['extra_rows'] = [row] if dep_adj else []
+def _a3_pl_attach_cash_dep(agg, year):
+    """A3 1. 투자부동산 관련 손익 — 감가상각비 합계는 패키지 합이 아니라
+    글로벌세아(MGMT_GROUP_NAME) 현금정산표의 투자부동산상각비(4300304·5300304) 최종값 합.
+      현금정산표는 상각비를 가산(+)으로, A3 시트는 비용(−)으로 적으므로 부호를 바꿔 넣는다.
+    회사별 명세는 패키지 값 그대로, 합계(totals_by_item_krw·grand_total_krw)만 바꾼다.
+    현금정산표를 못 구하면 패키지 합을 그대로 두고 cash_dep.error 에 사유."""
+    tot = agg.setdefault('totals_by_item_krw', {})
+    pkg = float(tot.get('depreciation') or 0)
+    info = {'group': MGMT_GROUP_NAME, 'codes': list(A3_PL_DEP_CODES), 'package_depreciation': pkg,
+            'by_code': {}, 'depreciation': None, 'error': None}
+    try:
+        g = next((g for g in consol_list_groups() if (g.get('name') or '').strip() == MGMT_GROUP_NAME), None)
+        if not g:
+            raise RuntimeError(f"'{MGMT_GROUP_NAME}' 연결그룹을 찾을 수 없습니다.")
+        ctx = _compute_group_internal(g['id'], year)
+        if not (ctx.get('files') or []):
+            raise RuntimeError(f'{year} 연결 자료가 없습니다.')
+        cash = _make_cash_result(ctx, year)
+        by_code = dict.fromkeys(A3_PL_DEP_CODES, 0.0)
+        for sec in cash.get('sections') or []:
+            for row in sec.get('rows') or []:
+                code = str(row.get('cf_code') or '').strip()
+                if code in by_code:
+                    by_code[code] += float(row.get('final') or 0)
+        info['by_code'] = by_code
+        info['depreciation'] = -sum(by_code.values())
+    except Exception as e:  # noqa: BLE001
+        info['error'] = str(e)
+        print(f'[주석합산 A3-1] 현금정산표 상각비 실패: {e}', flush=True)
+    if info['depreciation'] is not None:
+        diff = info['depreciation'] - pkg
+        tot['depreciation'] = info['depreciation']
+        tot['total'] = float(tot.get('total') or 0) + diff
+        agg['grand_total_krw'] = float(agg.get('grand_total_krw') or 0) + diff
+    agg['cash_dep'] = info
 
 
 def _aggregate_a3_land_value(year, extractor, log_tag):

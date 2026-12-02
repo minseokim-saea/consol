@@ -3806,10 +3806,6 @@ def build_a3_investment_pl_excel(agg_data, output_path):
       'errors': [{'company','reason'}],
     }
     """
-    # 연결조정 줄(감가상각비)은 회사별 명세 끝에, 상단 합계는 연결조정 반영 후
-    agg_data = dict(agg_data, rows=list(agg_data.get('rows') or []) + list(agg_data.get('extra_rows') or []),
-                    totals_by_item_krw=agg_data.get('adjusted_totals_krw') or agg_data.get('totals_by_item_krw'),
-                    grand_total_krw=agg_data.get('adjusted_grand_total_krw', agg_data.get('grand_total_krw')))
     wb = Workbook()
     wb.remove(wb.active)
 
@@ -7377,10 +7373,14 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             [('결산기간', agg.get('year'), 'text'),
              ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
              ('입력 회사 수', agg.get('with_data_count') or 0, 'int'),
-             ('합계 KRW (연결조정 반영 후)', agg.get('adjusted_grand_total_krw', agg.get('grand_total_krw')) or 0, 'num')],
-            col_defs, list(agg.get('rows') or []) + list(agg.get('extra_rows') or []))
+             ('합계 KRW', agg.get('grand_total_krw') or 0, 'num'),
+             # DART 7.2 감가상각비·합계가 읽는 요약값 — 감가상각비는 현금정산표 기준
+             ('감가상각비 합계 KRW', (agg.get('totals_by_item_krw') or {}).get('depreciation') or 0, 'num'),
+             ('감가상각비 출처', '글로벌세아 현금정산표 4300304·5300304' if (agg.get('cash_dep') or {}).get('depreciation') is not None
+              else '패키지 합 (현금정산표 계산 실패)', 'text')],
+            col_defs, agg.get('rows') or [])
         sections_meta.append((sheet, '투자부동산 관련 손익', '합계 KRW',
-                              agg.get('adjusted_grand_total_krw', agg.get('grand_total_krw')) or 0))
+                              agg.get('grand_total_krw') or 0))
 
     # ─── A3 2-1 투자부동산(토지) 공시지가 ────────────────────
     agg = all_aggs.get('a3_land_investment') or {}
