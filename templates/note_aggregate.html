@@ -1960,6 +1960,7 @@ function renderF1Ppe(data) {
 }
 
 // 연결조정 반영 후 순액(취득가액 − 감가상각누계액 − 손상차손누계액) 변동표 — DART 8.1 모양, 원
+// 수기조정 줄(adjustable)은 자산 구분별로 금액 입력 → 같은 금액을 기타(*)에서 자동 상계
 function f1NetBlock(net) {
   if (!net || !(net.rows || []).length) return '';
   const th = v => {
@@ -1967,12 +1968,30 @@ function f1NetBlock(net) {
     return n === 0 ? '-' : n < 0 ? `(${fmtNum(-n, 0)})` : fmtNum(n, 0);
   };
   const bold = new Set(['ending']);
+  const man = net.manual || {};
+  const cell = (r, k) => {
+    const txt = bold.has(r.key) ? '<strong>' + th(r.values[k]) + '</strong>' : th(r.values[k]);
+    const diff = Math.round((r.values[k] || 0) - ((r.computed || {})[k] || 0));
+    const sub = diff ? `<div class="small text-muted">계산 ${th((r.computed || {})[k])}</div>` : '';
+    if (!r.adjustable || k === 'total') return `<td class="num ${k === 'total' ? 'num-krw' : ''}">${txt}${sub}</td>`;
+    const m = (man[r.key] || {})[k];
+    return `<td class="num">${txt}${sub}
+      <input type="text" class="form-control form-control-sm text-end mt-1 f1-net-inp"
+             data-row="${escHtml(r.key)}" data-cat="${escHtml(k)}" style="min-width:110px" placeholder="수기조정 (원)"
+             value="${m === undefined || m === null ? '' : escHtml(String(m))}"></td>`;
+  };
   return `
     <div class="category-block">
       <div class="category-head">
         <span class="category-key">순액</span>
         <span class="category-name">유형자산 변동내역 — 연결조정 반영 후 순액 (취득가액 − 감가상각누계액 − 손상차손누계액)</span>
         <span class="ms-auto small text-muted">(단위: 원)</span>
+      </div>
+      <div class="px-3 pt-2 pb-1 d-flex align-items-center gap-2">
+        <span class="small text-muted">취득~투자부동산으로 대체 줄에 수기조정 금액을 넣으면 그만큼 기타(*)에서 빠집니다 (재분류).
+          (1,234) 처럼 괄호는 음수. 빈칸은 조정 없음.</span>
+        <button class="btn btn-sm btn-primary ms-auto" onclick="saveF1NetAdj()">
+          <i class="bi bi-save me-1"></i>수기조정 저장</button>
       </div>
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
@@ -1982,8 +2001,7 @@ function f1NetBlock(net) {
           <tbody>
             ${net.rows.map(r => `<tr class="${bold.has(r.key) ? 'table-light' : ''}">
               <td>${bold.has(r.key) ? '<strong>' + escHtml(r.label) + '</strong>' : escHtml(r.label)}</td>
-              ${net.cats.map(([k]) => `<td class="num ${k === 'total' ? 'num-krw' : ''}">${
-                bold.has(r.key) ? '<strong>' + th(r.values[k]) + '</strong>' : th(r.values[k])}</td>`).join('')}
+              ${net.cats.map(([k]) => cell(r, k)).join('')}
             </tr>`).join('')}
           </tbody>
         </table>
@@ -1991,6 +2009,26 @@ function f1NetBlock(net) {
       <div class="small text-muted px-3 py-2">${escHtml(net.note || '')}
         사업결합에 의한 증가 = 패키지의 '해외사업환산/사업결합' 열.</div>
     </div>`;
+}
+
+async function saveF1NetAdj() {
+  const year = document.getElementById('yearSelect').value;
+  const values = {};
+  document.querySelectorAll('.f1-net-inp').forEach(el => {
+    const v = (el.value || '').trim();
+    if (v === '') return;
+    (values[el.dataset.row] = values[el.dataset.row] || {})[el.dataset.cat] = v;
+  });
+  try {
+    const res = await fetch('/admin/note-aggregate/f1-ppe/net-adj', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({year: year, values: values}),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
+    selectAgg('f1-ppe');
+    runAgg();
+  } catch (e) { alert('저장 실패: ' + e); }
 }
 
 function renderL3Severance(data) {

@@ -1165,9 +1165,14 @@ F1_NET_ROWS = [
     ('cip_transfer', '본계정대체', ['cip_transfer']),
     ('depreciation', '감가상각', ['depreciation']),
     ('business_combination', '사업결합에 의한 증가', ['translation_bc']),
+    ('held_for_sale', '매각예정자산으로 대체', []),
+    ('to_investment_property', '투자부동산으로 대체', []),
     ('others', '기타(*)', ['subsidy', 'others', 'fx_effect']),
     ('ending', '기말', ['ending']),
 ]
+# 순액표 수기조정 가능한 줄 (넣은 금액만큼 기타(*)에서 자동으로 빼 기초+변동=기말을 유지)
+F1_NET_ADJ_KEYS = ['acquisition', 'disposal', 'impairment', 'cip_transfer', 'depreciation',
+                   'business_combination', 'held_for_sale', 'to_investment_property']
 
 
 def _f1_net_cat(code):
@@ -1177,10 +1182,13 @@ def _f1_net_cat(code):
     return {'1': 'land', '2': 'building', '3': 'machinery'}.get(code[6:7], 'other')
 
 
-def f1_net_table(sections):
+def f1_net_table(sections, manual=None):
     """섹션 합산(연결조정 반영 후, 없으면 합산) → 순액 변동표.
-    반환 {cats, rows:[{key,label,values:{cat|total: KRW}}]} — 취득원가·상각누계액(감가+손상) 줄 포함.
-    기타(*) = 국고보조금 + 기타변동 + 환율변동효과."""
+    반환 {cats, rows:[{key,label,values:{cat|total: KRW}, computed:{...}, adjustable}], manual, adj_keys}
+      — 취득원가·상각누계액(감가+손상) 줄 포함.
+    기타(*) = 국고보조금 + 기타변동 + 환율변동효과 − 수기조정 합.
+    manual = {줄키: {자산구분: 금액}} — F1_NET_ADJ_KEYS 줄에 더하고 같은 금액을 기타(*)에서 뺀다
+      (사업결합/해외사업환산 나누기, 기타 → 매각예정자산·투자부동산 대체 등 재분류용)."""
     keys = [c for c, _l in F1_NET_CATS] + ['total']
     acc = {rk: dict.fromkeys(keys, 0.0) for rk, _l, _s in F1_NET_ROWS}
     acc['cost'] = dict.fromkeys(keys, 0.0)
@@ -1197,11 +1205,25 @@ def f1_net_table(sections):
             bucket = 'cost' if sec.get('key') == 'cost' else 'accum'
             acc[bucket][cat] += end
             acc[bucket]['total'] += end
-    rows = [{'key': rk, 'label': lbl, 'values': acc[rk]} for rk, lbl, _s in F1_NET_ROWS]
-    rows += [{'key': 'cost', 'label': '취득원가', 'values': acc['cost']},
-             {'key': 'accum', 'label': '상각누계액', 'values': acc['accum']}]
+    computed = {rk: dict(v) for rk, v in acc.items()}
+    clean = {}
+    for rk, by_cat in (manual or {}).items():
+        if rk not in F1_NET_ADJ_KEYS:
+            continue
+        for cat, v in (by_cat or {}).items():
+            if cat not in acc[rk] or cat == 'total' or v in (None, ''):
+                continue
+            v = float(v)
+            clean.setdefault(rk, {})[cat] = v
+            acc[rk][cat] += v; acc[rk]['total'] += v
+            acc['others'][cat] -= v; acc['others']['total'] -= v
+    rows = [{'key': rk, 'label': lbl, 'values': acc[rk], 'computed': computed[rk],
+             'adjustable': rk in F1_NET_ADJ_KEYS} for rk, lbl, _s in F1_NET_ROWS]
+    rows += [{'key': 'cost', 'label': '취득원가', 'values': acc['cost'], 'computed': computed['cost'], 'adjustable': False},
+             {'key': 'accum', 'label': '상각누계액', 'values': acc['accum'], 'computed': computed['accum'], 'adjustable': False}]
     return {'cats': [list(c) for c in F1_NET_CATS] + [['total', '합계']], 'rows': rows,
-            'note': '(*) 기타는 국고보조금·기타변동·환율변동에 의한 증감액을 포함합니다.'}
+            'manual': clean, 'adj_keys': list(F1_NET_ADJ_KEYS),
+            'note': '(*) 기타는 국고보조금·기타변동·환율변동에 의한 증감액을 포함합니다 (수기조정 금액은 기타에서 상계).'}
 
 
 def _f1_col_key(header):

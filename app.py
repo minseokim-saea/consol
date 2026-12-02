@@ -60,7 +60,7 @@ from note_aggregate import (
     extract_a5_lease_pl, build_a5_lease_pl_excel,
     extract_a6_derivatives, build_a6_derivatives_excel,
     extract_a7_equity_method, build_a7_equity_method_excel,
-    extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS, f1_net_table,
+    extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS, f1_net_table, F1_NET_ADJ_KEYS, F1_NET_CATS,
     build_all_in_one_excel,
     extract_l2_verification,
     extract_l2_long_term_borrowings, build_l2_long_term_borrowings_excel,
@@ -5644,7 +5644,8 @@ def admin_note_aggregate_f1_ppe():
            'rate_policy': {'beginning': '전기말 spot', 'variance': '당기 avg', 'ending': '당기말 spot',
                            'fx_effect': '기말 - (기초 + 변동분)'}}
     _f1_attach_consol_adj(agg, year)
-    agg['net_table'] = f1_net_table(agg.get('sections'))
+    agg['net_table'] = f1_net_table(agg.get('sections'),
+                                    ((_load_note_agg_manuals().get('f1_net_adj') or {}).get(year) or {}))
     _attach_l4_excel(agg, year, build_f1_ppe_excel, 'F1_유형자산변동', 'F1-1')
     return jsonify(agg)
 
@@ -5785,6 +5786,48 @@ def admin_note_aggregate_f1_ppe_manual_adj():
         _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
     print(f'[주석합산 F1-1] 연결조정 수기 {year} {sec} = {vals} ({session.get("username")})', flush=True)
     return jsonify({'ok': True, 'year': year, 'section': sec, 'values': vals})
+
+
+@app.route('/admin/note-aggregate/f1-ppe/net-adj', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_f1_ppe_net_adj():
+    """F1 순액 변동표 수기조정 — {year, values: {줄키: {land|building|machinery|other: 금액}}}.
+    그 기간 값을 통째로 바꾼다 (빈값은 지움). 넣은 금액은 기타(*)에서 자동 상계."""
+    body = request.get_json(silent=True) or {}
+    year = (body.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    cats = {k for k, _l in F1_NET_CATS}
+    vals = {}
+    for rk, kv in (body.get('values') or {}).items():
+        if rk not in F1_NET_ADJ_KEYS:
+            return jsonify({'error': f'조정할 수 없는 줄입니다: {rk}'}), 400
+        row = {}
+        for cat, raw in (kv or {}).items():
+            if cat not in cats:
+                return jsonify({'error': f'자산 구분이 올바르지 않습니다: {cat}'}), 400
+            if raw in (None, ''):
+                continue
+            try:
+                v = _parse_manual_amount(raw)
+            except ValueError:
+                return jsonify({'error': f'{rk} {cat}: 금액을 숫자로 입력해주세요.'}), 400
+            if v:
+                row[cat] = v
+        if row:
+            vals[rk] = row
+    with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
+        data = _load_note_agg_manuals()
+        ys = data.setdefault('f1_net_adj', {})
+        if vals:
+            ys[year] = vals
+        else:
+            ys.pop(year, None)
+        if not ys:
+            data.pop('f1_net_adj', None)
+        _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
+    print(f'[주석합산 F1-1] 순액표 수기조정 {year} = {vals} ({session.get("username")})', flush=True)
+    return jsonify({'ok': True, 'year': year, 'values': vals})
 
 
 @app.route('/admin/note-aggregate/a7-equity-method')
