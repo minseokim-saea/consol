@@ -1956,7 +1956,41 @@ function renderF1Ppe(data) {
         </table>
       </div>
     </details>`;
-  area.innerHTML = summary + errBlock + sections.map(secBlock).join('') + detailBlock;
+  area.innerHTML = summary + errBlock + sections.map(secBlock).join('') + detailBlock + f1NetBlock(data.net_table);
+}
+
+// 연결조정 반영 후 순액(취득가액 − 감가상각누계액 − 손상차손누계액) 변동표 — DART 8.1 모양, 천원
+function f1NetBlock(net) {
+  if (!net || !(net.rows || []).length) return '';
+  const th = v => {
+    const n = Math.round((v || 0) / 1000);
+    return n === 0 ? '-' : n < 0 ? `(${fmtNum(-n, 0)})` : fmtNum(n, 0);
+  };
+  const bold = new Set(['ending']);
+  return `
+    <div class="category-block">
+      <div class="category-head">
+        <span class="category-key">순액</span>
+        <span class="category-name">유형자산 변동내역 — 연결조정 반영 후 순액 (취득가액 − 감가상각누계액 − 손상차손누계액)</span>
+        <span class="ms-auto small text-muted">(단위: 천원)</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr>
+            <th>구 분</th>${net.cats.map(([_k, l]) => `<th class="num">${escHtml(l)}</th>`).join('')}
+          </tr></thead>
+          <tbody>
+            ${net.rows.map(r => `<tr class="${bold.has(r.key) ? 'table-light' : ''}">
+              <td>${bold.has(r.key) ? '<strong>' + escHtml(r.label) + '</strong>' : escHtml(r.label)}</td>
+              ${net.cats.map(([k]) => `<td class="num ${k === 'total' ? 'num-krw' : ''}">${
+                bold.has(r.key) ? '<strong>' + th(r.values[k]) + '</strong>' : th(r.values[k])}</td>`).join('')}
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="small text-muted px-3 py-2">${escHtml(net.note || '')}
+        사업결합에 의한 증가 = 패키지의 '해외사업환산/사업결합' 열.</div>
+    </div>`;
 }
 
 function renderL3Severance(data) {

@@ -60,7 +60,7 @@ from note_aggregate import (
     extract_a5_lease_pl, build_a5_lease_pl_excel,
     extract_a6_derivatives, build_a6_derivatives_excel,
     extract_a7_equity_method, build_a7_equity_method_excel,
-    extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS,
+    extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS, f1_net_table,
     build_all_in_one_excel,
     extract_l2_verification,
     extract_l2_long_term_borrowings, build_l2_long_term_borrowings_excel,
@@ -5644,6 +5644,7 @@ def admin_note_aggregate_f1_ppe():
            'rate_policy': {'beginning': '전기말 spot', 'variance': '당기 avg', 'ending': '당기말 spot',
                            'fx_effect': '기말 - (기초 + 변동분)'}}
     _f1_attach_consol_adj(agg, year)
+    agg['net_table'] = f1_net_table(agg.get('sections'))
     _attach_l4_excel(agg, year, build_f1_ppe_excel, 'F1_유형자산변동', 'F1-1')
     return jsonify(agg)
 
