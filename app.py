@@ -5732,6 +5732,17 @@ def _f1_attach_consol_adj(agg, year):
     agg['consol_adj_info'] = {'prior_period': prior, 'prior_has_journal': bool(pn)}
 
 
+def _parse_manual_amount(raw):
+    """주석 수기 금액 입력 → float. 쉼표 무시, (1,234) 처럼 괄호로 감싼 숫자는 음수.
+    숫자가 아니면 ValueError."""
+    t = str(raw).replace(',', '').replace(' ', '').strip()
+    neg = False
+    if len(t) >= 2 and t[0] in '(（' and t[-1] in ')）':
+        t, neg = t[1:-1].strip(), True
+    v = float(t)
+    return -abs(v) if neg else v
+
+
 @app.route('/admin/note-aggregate/f1-ppe/manual-adj', methods=['POST'])
 @require_permission('note.aggregate')
 def admin_note_aggregate_f1_ppe_manual_adj():
@@ -5756,7 +5767,7 @@ def admin_note_aggregate_f1_ppe_manual_adj():
             if k not in allowed or raw in (None, ''):
                 continue
             try:
-                row[k] = float(str(raw).replace(',', ''))
+                row[k] = _parse_manual_amount(raw)
             except ValueError:
                 return jsonify({'error': f'{code} {k}: 금액을 숫자로 입력해주세요.'}), 400
         if row:
@@ -6508,7 +6519,7 @@ def admin_note_aggregate_a3_ip_manual_adj():
         if k not in allowed or raw in (None, ''):
             continue
         try:
-            vals[k] = float(str(raw).replace(',', ''))
+            vals[k] = _parse_manual_amount(raw)
         except ValueError:
             return jsonify({'error': f'{k}: 금액을 숫자로 입력해주세요.'}), 400
     with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
@@ -6611,7 +6622,7 @@ def admin_note_aggregate_a2_roll_manual_adj():
         if k not in allowed or raw in (None, ''):
             continue
         try:
-            vals[k] = float(str(raw).replace(',', ''))
+            vals[k] = _parse_manual_amount(raw)
         except ValueError:
             return jsonify({'error': f'{k}: 금액을 숫자로 입력해주세요.'}), 400
     with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
