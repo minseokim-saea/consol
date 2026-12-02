@@ -16,7 +16,7 @@
     where    — 표 공통 필터 (셀별 where 와 AND)
     unit     — 나눌 단위 (기본 1000 = 천원)
     cells[]:
-      row    — DSD 행 첫 칸 문구 (공백·(*1) 무시 일치)
+      row    — DSD 행 첫 칸 문구 (공백·(*1) 무시 일치). '|' 로 여러 문구 — 틀마다 이름이 다를 때 (앞에서부터 찾음)
       col    — DSD 열 머리글 (다단 머리글은 '당기말/유동' 처럼 / 로 연결, 끝부분만 써도 됨)
       expr   — 계산식. [열이름] = 데이터 행 합계, {요약라벨} = 시트 상단 요약값,
                숫자·+ - * / ( ) 사용 가능
@@ -391,7 +391,10 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
                 item['message'] = 'DSD 에서 표를 찾지 못함'
                 continue
             item['dsd_table'] = tbl.index
-            r = tbl.find_row(c['row'], int(c.get('row_nth', 1)))
+            r = next((x for x in (tbl.find_row(lab.strip(), int(c.get('row_nth', 1)))
+                                  for lab in str(c['row']).split('|')) if x is not None), None)
+            if r is not None and '|' in str(c['row']):
+                item['row'] = next((x.text for x in r if x.col == 0), item['row'])   # 실제로 찾은 행 문구
             ci = tbl.find_col(c['col'])
             if r is None or ci is None:
                 item['message'] = ('행' if r is None else '열') + ' 을(를) 찾지 못함'
