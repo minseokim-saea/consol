@@ -4184,6 +4184,30 @@ def _aggregate_l4_table_section(year, extractor, log_tag, row_keys):
     }
 
 
+# L4 8-2 보험수익금 질권설정 — 다른 회사와 같은 질권을 중복 입력하는 회사 (합계에서 제외)
+L4_PLEDGE_DUP_COMPANIES = ('세아상역(개별)',)
+
+
+def _l4_exclude_companies(agg, companies, reason):
+    """L4 표 합산에서 회사 행을 빼 excluded_rows 로 옮기고 합계·통화별 합계를 다시 낸다."""
+    keep, drop = [], []
+    for r in agg.get('rows') or []:
+        (drop if r.get('company') in companies else keep).append(r)
+    if not drop:
+        return
+    by_cur = {}
+    for r in keep:
+        t = by_cur.setdefault(r.get('currency') or 'KRW', {'local': 0.0, 'krw': 0.0})
+        t['local'] += r.get('local') or 0
+        t['krw'] += r.get('krw') or 0
+    agg['rows'] = keep
+    agg['total_by_currency'] = by_cur
+    agg['grand_total_krw'] = sum(r.get('krw') or 0 for r in keep)
+    agg['excluded_rows'] = drop
+    agg['excluded_reason'] = reason
+    agg['excluded_total_krw'] = sum(r.get('krw') or 0 for r in drop)
+
+
 def _attach_l4_excel(agg_data, year, builder, filename_prefix, log_tag):
     """build_*_excel 호출 + download_url 반환."""
     download_url = None
@@ -4256,6 +4280,8 @@ def admin_note_aggregate_l4_pledged_proceeds():
     agg = _aggregate_l4_table_section(
         year, extract_l4_pledged_proceeds, '8-2',
         ['pledgee', 'description'])
+    _l4_exclude_companies(agg, L4_PLEDGE_DUP_COMPANIES,
+                          '세아상역(개별)의 질권설정액은 글로벌세아와 중복되어 합계에서 제외')
     _attach_l4_excel(agg, year, build_l4_pledged_proceeds_excel,
                      'L4_보험수익금질권', '8-2')
     return jsonify(agg)

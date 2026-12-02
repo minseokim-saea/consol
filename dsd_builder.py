@@ -457,7 +457,7 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
         parts = re.split(r'(\{[NP]\})', c['text'])
         slots = [x[1] for x in parts if x in ('{N}', '{P}')]
         base = dict(table_id=c.get('id', ''), table_name=c.get('name', ''), col='숫자',
-                    old='', new='', raw=None, status='error', message='', review=bool(c.get('review')),
+                    old='', new='', raw=None, status='error', message=c.get('message', ''), review=bool(c.get('review')),
                     sheet=c.get('sheet', ''), expr=c.get('expr', ''),
                     row=re.sub(r'\s+', ' ', c['text'].replace('{N}', '□').replace('{P}', '■')))
         items = [dict(base, col='당기' if k == 'N' else '전기') if len(slots) > 1 else dict(base)
