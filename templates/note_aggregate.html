@@ -3401,15 +3401,17 @@ function renderA3InvestmentPL(data) {
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
       <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
       <span><i class="bi bi-pencil-square me-1"></i>입력 <strong>${data.with_data_count || 0}</strong>개사</span>
-      <span><i class="bi bi-coin me-1"></i>합계 KRW <strong class="text-warning">${fmtNum(data.grand_total_krw, 0)}</strong></span>
+      <span><i class="bi bi-coin me-1"></i>합계 KRW <strong class="text-warning">${fmtNum(data.adjusted_grand_total_krw ?? data.grand_total_krw, 0)}</strong>${data.consol_adj ? ' <small class="text-muted">(연결조정 반영 후)</small>' : ''}</span>
       <span class="ms-auto d-flex align-items-center gap-2">
         <span class="text-muted small">결산기간: ${escHtml(data.year)}</span>
         ${dlBtn}
       </span>
     </div>`;
 
-  // 항목별 KRW 합계 요약
+  // 항목별 KRW 합계 요약 (+ 감가상각비 연결조정)
   const itemTotals = data.totals_by_item_krw || {};
+  const ca = data.consol_adj || null;
+  const adj = data.adjusted_totals_krw || itemTotals;
   const totalsBlock = `
     <div class="category-block">
       <div class="category-head">
@@ -3419,15 +3421,34 @@ function renderA3InvestmentPL(data) {
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
           <thead><tr>
+            ${ca ? '<th>구분</th>' : ''}
             ${itemLabels.map(([_, lbl]) => `<th class="num">${escHtml(lbl)}</th>`).join('')}
           </tr></thead>
           <tbody>
             <tr>
+              ${ca ? '<td>합계</td>' : ''}
               ${itemLabels.map(([k, _]) => `<td class="num ${k==='total'?'num-krw':''}">${fmtNum(itemTotals[k] || 0, 0)}</td>`).join('')}
             </tr>
+            ${ca ? `<tr class="table-light">
+              <td>연결조정</td>
+              ${itemLabels.map(([k, _]) => {
+                const v = (k === 'depreciation' || k === 'total') ? (ca.depreciation || 0) : 0;
+                return `<td class="num">${fmtNum(v, 0)}${k === 'depreciation' ? '<div class="small text-muted">연결조정분개</div>' : ''}</td>`;
+              }).join('')}
+            </tr>
+            <tr>
+              <td><strong>연결조정 반영 후</strong></td>
+              ${itemLabels.map(([k, _]) => `<td class="num ${k==='total'?'num-krw':''}"><strong>${fmtNum(adj[k] || 0, 0)}</strong></td>`).join('')}
+            </tr>` : ''}
           </tbody>
         </table>
       </div>
+      ${ca ? `<div class="small text-muted px-3 py-2">
+        감가상각비 연결조정 = 모든 연결그룹 연결조정분개(조정·내부거래)의 투자부동산상각비
+        (${ca.codes.map(escHtml).join('·')}) 차변 − 대변 을 비용(음수)으로 반영합니다.
+        분개 순액 ${ca.codes.map(c => `${escHtml(c)} ${fmtNum((ca.journal_net_by_code || {})[c] || 0, 0)}`).join(', ')}.
+        엑셀·통합엑셀에는 '연결조정' 줄로 들어갑니다 (DART 주석 7.2 감가상각비에 반영).
+      </div>` : ''}
     </div>`;
 
   if (!rows.length) {

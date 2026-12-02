@@ -4880,6 +4880,7 @@ def admin_note_aggregate_a3_investment_pl():
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'A3 시트 없음'} for r in errors],
     }
+    _a3_pl_attach_consol_adj(agg_data, year)
 
     download_url = None
     excel_filename = None
@@ -4896,6 +4897,33 @@ def admin_note_aggregate_a3_investment_pl():
     agg_data['download_url'] = download_url
     agg_data['excel_filename'] = excel_filename
     return jsonify(agg_data)
+
+
+A3_PL_DEP_CODES = ('4300304', '5300304')      # 투자부동산상각비 (판관비 / 매출원가)
+
+
+def _a3_pl_attach_consol_adj(agg, year):
+    """A3 1. 투자부동산 관련 손익 — 감가상각비에 연결조정분개(모든 연결그룹, 조정·내부거래)의
+    투자부동산상각비(4300304·5300304) 반영.
+      분개 순액 = 차변 − 대변 (비용 증가 +).  A3 시트는 감가상각비를 음수(비용)로 적으므로
+      감가상각비 조정 = −분개 순액.
+    extra_rows 의 '연결조정' 줄은 엑셀·통합엑셀(→ DART 7.2 열 합계)에 회사 행처럼 들어간다."""
+    by_code = {c: _journal_code_net(year, c)[0] for c in A3_PL_DEP_CODES}
+    net = sum(by_code.values())
+    dep_adj = -net
+    tot = agg.get('totals_by_item_krw') or {}
+    adjusted = dict(tot)
+    adjusted['depreciation'] = (tot.get('depreciation') or 0) + dep_adj
+    adjusted['total'] = (tot.get('total') or 0) + dep_adj
+    agg['consol_adj'] = {'codes': list(A3_PL_DEP_CODES), 'journal_net_by_code': by_code,
+                         'journal_net': net, 'depreciation': dep_adj}
+    agg['adjusted_totals_krw'] = adjusted
+    agg['adjusted_grand_total_krw'] = (agg.get('grand_total_krw') or 0) + dep_adj
+    row = {'company': '연결조정 (투자부동산상각비 ' + '·'.join(A3_PL_DEP_CODES) + ')', 'currency': ''}
+    for k in ('rental_revenue', 'operating_expenses', 'depreciation', 'fv_change', 'others'):
+        row[f'krw_{k}'] = dep_adj if k == 'depreciation' else 0.0
+    row['krw_total'] = dep_adj
+    agg['extra_rows'] = [row] if dep_adj else []
 
 
 def _aggregate_a3_land_value(year, extractor, log_tag):
