@@ -4929,6 +4929,22 @@ def admin_note_aggregate_a3_investment_pl():
 A3_PL_DEP_CODES = ('4300304', '5300304')      # 투자부동산상각비 (판관비 / 매출원가)
 
 
+def _cash_code_finals(ctx, period, codes):
+    """현금정산표(_make_cash_result) 에서 cf_code 별 최종값(final) 합 → {code: 금액}."""
+    cash = _make_cash_result(ctx, period)
+    by_code = dict.fromkeys(codes, 0.0)
+    for sec in cash.get('sections') or []:
+        for row in sec.get('rows') or []:
+            code = str(row.get('cf_code') or '').strip()
+            if code in by_code:
+                by_code[code] += float(row.get('final') or 0)
+    return by_code
+
+
+# 주석 8.4 감가상각비 합계 = 현금정산표 감가상각비(4300301·5300301) 최종값 합
+DEP84_CASH_CODES = ('4300301', '5300301')
+
+
 def _a3_pl_attach_cash_dep(agg, year):
     """A3 1. 투자부동산 관련 손익 — 감가상각비 합계는 패키지 합이 아니라
     글로벌세아(MGMT_GROUP_NAME) 현금정산표의 투자부동산상각비(4300304·5300304) 최종값 합.
@@ -4946,13 +4962,7 @@ def _a3_pl_attach_cash_dep(agg, year):
         ctx = _compute_group_internal(g['id'], year)
         if not (ctx.get('files') or []):
             raise RuntimeError(f'{year} 연결 자료가 없습니다.')
-        cash = _make_cash_result(ctx, year)
-        by_code = dict.fromkeys(A3_PL_DEP_CODES, 0.0)
-        for sec in cash.get('sections') or []:
-            for row in sec.get('rows') or []:
-                code = str(row.get('cf_code') or '').strip()
-                if code in by_code:
-                    by_code[code] += float(row.get('final') or 0)
+        by_code = _cash_code_finals(ctx, year, A3_PL_DEP_CODES)
         info['by_code'] = by_code
         info['depreciation'] = -sum(by_code.values())
     except Exception as e:  # noqa: BLE001
@@ -9794,6 +9804,13 @@ def dsd_report_preview():
                 fs_rows['IPROLL'] = ({c['cat']: c.get('adjusted_krw') or {} for c in ipr.get('consol_adj_cats') or []}
                                      or {cat: next((c for c in ipr.get('cat_totals') or [] if c.get('label') == lbl), {})
                                          for cat, lbl in A3_IP_ROLL_CATS})
+                # 주석 8.4 감가상각비 계정과목별 — 합계 = 보고 그룹 현금정산표 4300301+5300301,
+                #   판관비 = 손익계산서 감가상각비, 제조원가 = 합계 − 판관비 (dsd_fs.plan_dep_by_account)
+                try:
+                    bc = _cash_code_finals(ctx, period, DEP84_CASH_CODES)
+                    fs_rows['DEP84'] = {'total': sum(bc.values()), 'by_code': bc}
+                except Exception as e:  # noqa: BLE001
+                    fs_rows['DEP84'] = {'error': f'현금정산표 감가상각비 계산 실패: {e}'}
                 # 주석 8.1 유형자산 변동 — 주석합산 F1 순액 변동표 '수기조정 후'
                 fs_rows['PPEROLL'] = {r['key']: r.get('values') or {}
                                       for r in ((all_aggs.get('f1_ppe') or {}).get('net_table') or {}).get('rows') or []}

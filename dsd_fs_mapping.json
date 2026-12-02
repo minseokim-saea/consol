@@ -103,6 +103,11 @@
     "cols": {"토지": "land", "건물": "building", "기계장치": "machinery", "기타": "other", "합계": "total"},
     "plug": "others"
   },
+  "dep_by_account": {
+    "id": "8.4", "name": "감가상각비 계정과목별 금액", "anchor": "감가상각비가 포함되어 있는 계정과목별 금액",
+    "col": "당기", "sga_ref": "PL:감가상각비",
+    "rows": {"mfg": "제조원가", "sga": "판매비와관리비|판매비와 관리비", "total": "합계"}
+  },
   "insert_label": {
     "CF": {"비지배지분과의 거래(유출)": "비지배지분과의 거래"}
   },

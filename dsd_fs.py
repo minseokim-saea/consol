@@ -179,6 +179,61 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
         out += plan_ip_roll(doc, report, mapping['ip_roll'])
     if report.get('PPEROLL') and mapping.get('ppe_roll'):
         out += plan_ppe_roll(doc, report, mapping['ppe_roll'])
+    if report.get('DEP84') and mapping.get('dep_by_account'):
+        out += plan_dep_by_account(doc, report, mapping['dep_by_account'])
+    return out
+
+
+def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
+    """주석 '감가상각비가 포함되어 있는 계정과목별 금액' 표의 당기 열.
+      합계     = report['DEP84']['total'] (현금정산표 4300301 + 5300301 최종값)
+      판관비   = conf['sga'] 재무제표 줄 (기본 'PL:감가상각비')
+      제조원가 = 합계 − 판관비 (표 단위로 반올림한 값끼리 빼서 세로 합을 맞춘다)
+    conf: anchor, col(당기 열 머리글), rows {total|sga|mfg: 행 문구('|' 대안)}"""
+    dep = report.get('DEP84') or {}
+    t = doc.find_table(conf['anchor'], int(conf.get('nth', 1)), conf.get('caption', ''))
+    base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''),
+            'sheet': '현금정산표 · 손익계산서', 'review': False}
+    if t is None:
+        return [dict(base, row='', col='', old='', new='', raw=None, status='error',
+                     expr='', message='DSD 에서 표를 찾지 못함')]
+    if dep.get('error'):
+        return [dict(base, row='', col='', old='', new='', raw=None, status='error',
+                     expr='', message=dep['error'])]
+    unit = _unit_of(t)
+
+    def rnd(x):
+        return int(abs(x) / unit + 0.5) * (1 if x >= 0 else -1)
+
+    want = _lab_key(conf.get('col', '당기'))
+    ci = next((c for c, h in t.col_headers().items() if c != 0 and _lab_key(h) == want), None)
+    if ci is None:
+        return [dict(base, row='', col=conf.get('col', '당기'), old='', new='', raw=None, status='error',
+                     expr='', message='당기 열을 찾지 못함')]
+    sga_ref = conf.get('sga_ref', 'PL:감가상각비')
+    try:
+        sga_raw = _sys_value(report, sga_ref)
+    except KeyError as e:
+        return [dict(base, row='', col='', old='', new='', raw=None, status='error', expr='',
+                     message=str(e.args[0]))]
+    total_raw = float(dep.get('total') or 0)
+    codes = ' + '.join(f'현금정산표 {c}' for c in (dep.get('by_code') or {}))
+    vals = {'total': (rnd(total_raw), total_raw, codes or '현금정산표 감가상각비'),
+            'sga': (rnd(sga_raw), sga_raw, sga_ref)}
+    vals['mfg'] = (vals['total'][0] - vals['sga'][0], total_raw - sga_raw, '합계 − 판매비와관리비')
+    labs = {}
+    for key, lab in (conf.get('rows') or {}).items():
+        for x in str(lab).split('|'):
+            labs[_lab_key(x)] = key
+    out = []
+    for r in t.body_rows():
+        lab = next((x.text for x in r if x.col == 0), '')
+        key = labs.get(_lab_key(lab))
+        if key not in vals:
+            continue
+        v, raw, expr = vals[key]
+        out.append(_ppe_item(dict(base, sheet='손익계산서' if key == 'sga' else base['sheet']),
+                             t, r, ci, t.col_headers(), lab, v, raw, expr))
     return out
 
 
