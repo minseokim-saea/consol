@@ -60,7 +60,7 @@ from note_aggregate import (
     extract_a5_lease_pl, build_a5_lease_pl_excel,
     extract_a6_derivatives, build_a6_derivatives_excel,
     extract_a7_equity_method, build_a7_equity_method_excel,
-    extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS, f1_net_table, F1_NET_ADJ_KEYS, F1_NET_CATS,
+    extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS, f1_net_table, F1_NET_ADJ_KEYS, F1_NET_CATS, F2_SECTIONS, F2_NET_CATS,
     build_all_in_one_excel,
     extract_l2_verification,
     extract_l2_long_term_borrowings, build_l2_long_term_borrowings_excel,
@@ -5599,12 +5599,37 @@ _A7_TYPE_LABELS = {'subsidiary': '종속회사 (Subsidiaries)',
                    'other':      '기타지분법 (Other Equity Method)'}
 
 
+# F1 유형자산(CF4) · F2 무형자산(CF4-1) — 같은 코드, 설정만 다르다
+FX_KINDS = {
+    'f1': {'api': 'f1-ppe', 'sheet': 'CF4', 'sections': F1_SECTIONS, 'tag': 'F1-1',
+           'title': 'F1 1. 유형자산 변동', 'name': '유형자산', 'excel': 'F1_유형자산변동',
+           'adj_key': 'f1_ppe_adj', 'net_adj_key': 'f1_net_adj', 'net_cats': F1_NET_CATS,
+           'net_title': '유형자산 순액 변동 (연결조정 반영 후 · 취득가액 − 감가상각누계액 − 손상차손누계액)'},
+    'f2': {'api': 'f2-intangible', 'sheet': 'CF4-1', 'sections': F2_SECTIONS, 'tag': 'F2-1',
+           'title': 'F2 1. 무형자산 변동', 'name': '무형자산', 'excel': 'F2_무형자산변동',
+           'adj_key': 'f2_intangible_adj', 'net_adj_key': 'f2_net_adj', 'net_cats': F2_NET_CATS,
+           'net_title': '무형자산 순액 변동 (연결조정 반영 후 장부가액)'},
+}
+
+
 @app.route('/admin/note-aggregate/f1-ppe')
 @require_permission('note.aggregate')
 def admin_note_aggregate_f1_ppe():
     """F1 1. 유형자산 변동 — 연결정산표에 포함되는 회사 패키지의 CF4 시트 1. 취득가액 / 2. 감가상각누계액 /
     3. 손상차손누계액 변동표를 계정(코드)별로 합산.
     환율: 기초=전기말 spot / 변동=avg / 기말=당기말 spot, 환율변동효과 = 기말 − (기초 + Σ 변동)."""
+    return _fx_aggregate_route('f1')
+
+
+@app.route('/admin/note-aggregate/f2-intangible')
+@require_permission('note.aggregate')
+def admin_note_aggregate_f2_intangible():
+    """F2 1. 무형자산 변동 — 패키지 CF4-1 시트 '1. 장부가액 변동'을 계정(코드)별로 합산 (F1 과 같은 규칙)."""
+    return _fx_aggregate_route('f2')
+
+
+def _fx_aggregate_route(kind):
+    cfg = FX_KINDS[kind]
     year = (request.args.get('year') or '').strip()
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
@@ -5629,16 +5654,16 @@ def admin_note_aggregate_f1_ppe():
             avg = cc.get('avg') or ex.get('fx_avg') or 0
             prior_spot = cp.get('spot') or ex.get('fx_spot_prior') or 0
         t0 = _time.time()
-        res = extract_f1_ppe(path)
-        print(f'[주석합산 F1-1] {company} - {_time.time() - t0:.1f}초', flush=True)
+        res = extract_f1_ppe(path, cfg['sheet'], sections=cfg['sections'])
+        print(f"[주석합산 {cfg['tag']}] {company} - {_time.time() - t0:.1f}초", flush=True)
         return dict(res, company=company, currency=currency, prior_spot=prior_spot, avg=avg, spot=spot)
 
     valid = [f for f in files if f.get('path') and f.get('company')]
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(valid)))) as exr:
         per_company = [r for r in exr.map(_process, valid) if r is not None]
 
-    sec_label = {k: l for k, l, _re in F1_SECTIONS}
-    sec_order = [k for k, _l, _re in F1_SECTIONS]
+    sec_label = {k: l for k, l, _re in cfg['sections']}
+    sec_order = [k for k, _l, _re in cfg['sections']]
     all_keys = [k for k, _l in F1_COLS]
     agg_rows, detail, with_data = {}, [], 0
     for co in sorted(per_company, key=lambda c: c['company'] or ''):
@@ -5673,16 +5698,18 @@ def admin_note_aggregate_f1_ppe():
         total = {f'krw_{k}': sum(r.get(f'krw_{k}') or 0 for r in rows) for k in all_keys + ['fx_effect']}
         sections.append({'key': sk, 'label': sec_label[sk], 'rows': rows, 'total': total,
                          'cols': [[k, l] for k, l in F1_COLS if k in used]})
-    errors = [{'company': c['company'], 'reason': c.get('error') or 'CF4 시트 없음'}
+    errors = [{'company': c['company'], 'reason': c.get('error') or f"{cfg['sheet']} 시트 없음"}
               for c in per_company if c.get('error') or not c.get('sheet_found')]
-    agg = {'year': year, 'scanned': len(per_company), 'with_data_count': with_data,
+    agg = {'year': year, 'kind': kind, 'api': cfg['api'], 'sheet_name': cfg['sheet'], 'title': cfg['title'],
+           'asset_name': cfg['name'], 'net_title': cfg['net_title'],
+           'scanned': len(per_company), 'with_data_count': with_data,
            'sections': sections, 'detail': detail, 'errors': errors,
            'rate_policy': {'beginning': '전기말 spot', 'variance': '당기 avg', 'ending': '당기말 spot',
                            'fx_effect': '기말 - (기초 + 변동분)'}}
-    _f1_attach_consol_adj(agg, year)
+    _f1_attach_consol_adj(agg, year, kind)
     agg['net_table'] = f1_net_table(agg.get('sections'),
-                                    ((_load_note_agg_manuals().get('f1_net_adj') or {}).get(year) or {}))
-    _attach_l4_excel(agg, year, build_f1_ppe_excel, 'F1_유형자산변동', 'F1-1')
+                                    ((_load_note_agg_manuals().get(cfg['net_adj_key']) or {}).get(year) or {}), kind)
+    _attach_l4_excel(agg, year, build_f1_ppe_excel, cfg['excel'], cfg['tag'])
     return jsonify(agg)
 
 
@@ -5709,15 +5736,18 @@ def _journal_nets(period):
     return nets, names, n
 
 
-def _f1_sec_of(code):
-    """유형자산 계정코드 → F1 섹션. 12204 9x 감가상각누계액 / 8x 손상차손누계액 / 그 밖 취득가액."""
+def _f1_sec_of(code, kind='f1'):
+    """유형자산 계정코드 → F1 섹션. 12204 9x 감가상각누계액 / 8x 손상차손누계액 / 그 밖 취득가액.
+    F2 무형자산: 12305xx → 장부가액(book)."""
     code = str(code or '')
+    if kind == 'f2':
+        return 'book' if code.startswith('12305') and len(code) >= 7 else None
     if not code.startswith('12204') or len(code) < 7:
         return None
     return 'accum_dep' if code[5] == '9' else 'accum_imp' if code[5] == '8' else 'cost'
 
 
-def _f1_attach_consol_adj(agg, year):
+def _f1_attach_consol_adj(agg, year, kind='f1'):
     """섹션 합산표 아래 — 계정별 연결조정 / 연결조정 반영 후 (유가증권 증감내역과 같은 규칙).
       기말 = 당기 연결조정분개(모든 그룹, 조정·내부거래)의 그 계정 차변 − 대변
       기초 = 수기값, 없으면 전년 4분기 분개 순액
@@ -5728,17 +5758,17 @@ def _f1_attach_consol_adj(agg, year):
     nets, jnames, _n = _journal_nets(year)
     prior = cf_prior_year_4q(year)
     pnets, pnames, pn = _journal_nets(prior)
-    manual_all = ((_load_note_agg_manuals().get('f1_ppe_adj') or {}).get(year) or {})
+    manual_all = ((_load_note_agg_manuals().get(FX_KINDS[kind]['adj_key']) or {}).get(year) or {})
     all_keys = [k for k, _l in F1_COLS]
     for sec in agg.get('sections') or []:
         sk = sec['key']
         manual = manual_all.get(sk) or {}
         base = {r['code']: r for r in sec.get('rows') or []}
-        codes = set(base) | {c for c in list(nets) + list(pnets) + list(manual) if _f1_sec_of(c) == sk}
+        codes = set(base) | {c for c in list(nets) + list(pnets) + list(manual) if _f1_sec_of(c, kind) == sk}
         adj_rows, after_rows = [], []
         for code in sorted(codes):
             m = {k: float(v) for k, v in (manual.get(code) or {}).items() if v is not None}
-            mine = _f1_sec_of(code) == sk
+            mine = _f1_sec_of(code, kind) == sk
             closing = nets.get(code, 0.0) if mine else 0.0
             if 'beginning' in m:
                 opening, src = m['beginning'], '수기'
@@ -5781,9 +5811,19 @@ def _parse_manual_amount(raw):
     return -abs(v) if neg else v
 
 
+@app.route('/admin/note-aggregate/f2-intangible/manual-adj', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_f2_intangible_manual_adj():
+    return _fx_manual_adj('f2')
+
+
 @app.route('/admin/note-aggregate/f1-ppe/manual-adj', methods=['POST'])
 @require_permission('note.aggregate')
 def admin_note_aggregate_f1_ppe_manual_adj():
+    return _fx_manual_adj('f1')
+
+
+def _fx_manual_adj(kind):
     """F1 유형자산 변동 연결조정 수기 입력 — {year, section, values: {코드: {beginning, acquisition, ...}}}.
     그 섹션의 수기값을 통째로 바꾼다 (빈값은 지움 — 기초는 전기 분개, 나머지는 0 으로 돌아감).
     환율변동효과·기말은 입력받지 않는다."""
@@ -5792,7 +5832,8 @@ def admin_note_aggregate_f1_ppe_manual_adj():
     sec = (body.get('section') or '').strip()
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
-    if sec not in {k for k, _l, _r in F1_SECTIONS}:
+    cfg = FX_KINDS[kind]
+    if sec not in {k for k, _l, _r in cfg['sections']}:
         return jsonify({'error': '구분이 올바르지 않습니다.'}), 400
     allowed = ['beginning'] + list(F1_VAR_KEYS)
     vals = {}
@@ -5812,28 +5853,39 @@ def admin_note_aggregate_f1_ppe_manual_adj():
             vals[code] = row
     with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
         data = _load_note_agg_manuals()
-        ys = data.setdefault('f1_ppe_adj', {}).setdefault(year, {})
+        ys = data.setdefault(cfg['adj_key'], {}).setdefault(year, {})
         if vals:
             ys[sec] = vals
         else:
             ys.pop(sec, None)
         if not ys:
-            data['f1_ppe_adj'].pop(year, None)
+            data[cfg['adj_key']].pop(year, None)
         _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
-    print(f'[주석합산 F1-1] 연결조정 수기 {year} {sec} = {vals} ({session.get("username")})', flush=True)
+    print(f"[주석합산 {cfg['tag']}] 연결조정 수기 {year} {sec} = {vals} ({session.get('username')})", flush=True)
     return jsonify({'ok': True, 'year': year, 'section': sec, 'values': vals})
+
+
+@app.route('/admin/note-aggregate/f2-intangible/net-adj', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_f2_intangible_net_adj():
+    return _fx_net_adj('f2')
 
 
 @app.route('/admin/note-aggregate/f1-ppe/net-adj', methods=['POST'])
 @require_permission('note.aggregate')
 def admin_note_aggregate_f1_ppe_net_adj():
+    return _fx_net_adj('f1')
+
+
+def _fx_net_adj(kind):
     """F1 순액 변동표 수기조정 — {year, values: {줄키: {land|building|machinery|other: 금액}}}.
     그 기간 값을 통째로 바꾼다 (빈값은 지움). 자산 구분별 수기조정 합계가 0 이 아니면 저장하지 않는다."""
     body = request.get_json(silent=True) or {}
     year = (body.get('year') or '').strip()
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
-    cats = {k for k, _l in F1_NET_CATS}
+    cfg = FX_KINDS[kind]
+    cats = {k for k, _l in cfg['net_cats']}
     vals = {}
     for rk, kv in (body.get('values') or {}).items():
         if rk not in F1_NET_ADJ_KEYS:
@@ -5852,22 +5904,22 @@ def admin_note_aggregate_f1_ppe_net_adj():
                 row[cat] = v
         if row:
             vals[rk] = row
-    labels = dict(F1_NET_CATS)
+    labels = dict(cfg['net_cats'])
     bad = [f"{labels[c]} {sum((vals.get(rk) or {}).get(c, 0) for rk in vals):,.0f}"
            for c in labels if abs(sum((vals.get(rk) or {}).get(c, 0) for rk in vals)) >= 0.5]
     if bad:
         return jsonify({'error': '수기조정 합계가 0 이 아닙니다 — ' + ', '.join(bad)}), 400
     with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
         data = _load_note_agg_manuals()
-        ys = data.setdefault('f1_net_adj', {})
+        ys = data.setdefault(cfg['net_adj_key'], {})
         if vals:
             ys[year] = vals
         else:
             ys.pop(year, None)
         if not ys:
-            data.pop('f1_net_adj', None)
+            data.pop(cfg['net_adj_key'], None)
         _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
-    print(f'[주석합산 F1-1] 순액표 수기조정 {year} = {vals} ({session.get("username")})', flush=True)
+    print(f"[주석합산 {cfg['tag']}] 순액표 수기조정 {year} = {vals} ({session.get('username')})", flush=True)
     return jsonify({'ok': True, 'year': year, 'values': vals})
 
 
@@ -7769,6 +7821,7 @@ _NOTE_AGGREGATE_SECTIONS = [
     ('a6_derivatives',           'a6-derivatives'),
     ('a7_equity_method',         'a7-equity-method'),
     ('f1_ppe',                   'f1-ppe'),
+    ('f2_intangible',            'f2-intangible'),
 ]
 
 

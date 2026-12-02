@@ -1174,6 +1174,30 @@ F1_NET_ROWS = [
 F1_NET_ADJ_KEYS = ['acquisition', 'disposal', 'impairment', 'cip_transfer', 'depreciation',
                    'business_combination', 'held_for_sale', 'to_investment_property', 'others']
 
+# ─── F2 무형자산 (CF4-1 '1. 장부가액 변동') — F1 과 같은 틀, 섹션 하나(장부가액) ───
+F2_SECTIONS = [('book', '장부가액', re.compile(r'^\s*1\s*\.\s*장부가액'))]
+F2_NET_CATS = [('land_use', '토지사용권'), ('goodwill', '영업권'), ('customer', '고객관계가치'),
+               ('software', '컴퓨터SOFTWARE'), ('other', '기타무형자산')]
+F2_NET_ROWS = [
+    ('beginning', '기초', ['beginning']),
+    ('acquisition', '취득', ['acquisition']),
+    ('disposal', '처분', ['disposal']),
+    ('impairment', '손상', ['impairment', 'reversal']),
+    ('cip_transfer', '본계정대체', ['cip_transfer']),
+    ('depreciation', '상각', ['depreciation']),
+    ('business_combination', '사업결합에 의한 증가', ['translation_bc']),
+    ('held_for_sale', '매각예정자산으로 대체', []),
+    ('to_investment_property', '투자부동산으로 대체', []),
+    ('others', '기타(*)', ['subsidy', 'others', 'fx_effect']),
+    ('ending', '기말', ['ending']),
+]
+
+
+def _f2_net_cat(code):
+    """무형자산 코드 → 순액표 구분 (1230505 토지사용권 / 06 영업권 / 07 고객관계가치 / 02 SW / 그 밖 기타)."""
+    return {'1230505': 'land_use', '1230506': 'goodwill', '1230507': 'customer',
+            '1230502': 'software'}.get(str(code or ''), 'other')
+
 
 def _f1_net_cat(code):
     code = str(code or '')
@@ -1182,7 +1206,7 @@ def _f1_net_cat(code):
     return {'1': 'land', '2': 'building', '3': 'machinery'}.get(code[6:7], 'other')
 
 
-def f1_net_table(sections, manual=None):
+def f1_net_table(sections, manual=None, kind='f1'):
     """섹션 합산(연결조정 반영 후, 없으면 합산) → 순액 변동표.
     반환 {cats, rows:[{key,label,values:{cat|total: KRW}, computed:{...}, adjustable}], manual, adj_keys}
       — 취득원가·상각누계액(감가+손상) 줄 포함.
@@ -1190,15 +1214,17 @@ def f1_net_table(sections, manual=None):
     manual = {줄키: {자산구분: 금액}} — F1_NET_ADJ_KEYS 줄의 수기조정 (재분류: 사업결합/해외사업환산 나누기,
       기타 → 매각예정자산·투자부동산 대체 등). 자산 구분별 합계 0 은 저장할 때 검사한다.
     줄마다 computed(계산) · adj(수기조정) · values(수기조정 후)."""
-    keys = [c for c, _l in F1_NET_CATS] + ['total']
-    acc = {rk: dict.fromkeys(keys, 0.0) for rk, _l, _s in F1_NET_ROWS}
+    cats_def, rows_def, cat_of = ((F2_NET_CATS, F2_NET_ROWS, _f2_net_cat) if kind == 'f2'
+                                  else (F1_NET_CATS, F1_NET_ROWS, _f1_net_cat))
+    keys = [c for c, _l in cats_def] + ['total']
+    acc = {rk: dict.fromkeys(keys, 0.0) for rk, _l, _s in rows_def}
     acc['cost'] = dict.fromkeys(keys, 0.0)
     acc['accum'] = dict.fromkeys(keys, 0.0)
     for sec in sections or []:
         rows = sec.get('after_rows') if sec.get('after_rows') is not None else sec.get('rows')
         for r in rows or []:
-            cat = _f1_net_cat(r.get('code'))
-            for rk, _l, srcs in F1_NET_ROWS:
+            cat = cat_of(r.get('code'))
+            for rk, _l, srcs in rows_def:
                 v = sum(r.get(f'krw_{k}') or 0 for k in srcs)
                 acc[rk][cat] += v
                 acc[rk]['total'] += v
@@ -1220,10 +1246,11 @@ def f1_net_table(sections, manual=None):
             acc['ending'][cat] += v; acc['ending']['total'] += v     # 합계 0 이면 기말 불변
     adj = {rk: {k: acc[rk][k] - computed[rk][k] for k in keys} for rk in acc}
     rows = [{'key': rk, 'label': lbl, 'values': acc[rk], 'computed': computed[rk], 'adj': adj[rk],
-             'adjustable': rk in F1_NET_ADJ_KEYS} for rk, lbl, _s in F1_NET_ROWS]
-    rows += [{'key': rk, 'label': lbl, 'values': acc[rk], 'computed': computed[rk], 'adj': adj[rk], 'adjustable': False}
-             for rk, lbl in (('cost', '취득원가'), ('accum', '상각누계액'))]
-    return {'cats': [list(c) for c in F1_NET_CATS] + [['total', '합계']], 'rows': rows,
+             'adjustable': rk in F1_NET_ADJ_KEYS} for rk, lbl, _s in rows_def]
+    if kind != 'f2':                              # 무형자산(장부가액 하나)은 취득원가·상각누계액 줄 없음
+        rows += [{'key': rk, 'label': lbl, 'values': acc[rk], 'computed': computed[rk], 'adj': adj[rk],
+                  'adjustable': False} for rk, lbl in (('cost', '취득원가'), ('accum', '상각누계액'))]
+    return {'cats': [list(c) for c in cats_def] + [['total', '합계']], 'rows': rows,
             'manual': clean, 'adj_keys': list(F1_NET_ADJ_KEYS),
             'note': '(*) 기타는 국고보조금·기타변동·환율변동에 의한 증감액을 포함합니다.'}
 
@@ -1245,7 +1272,7 @@ def _f1_col_key(header):
         return 'reversal'
     if h.startswith('손상'):
         return 'impairment'
-    if h.startswith('감가상각'):
+    if h.startswith('감가상각') or h.startswith('상각'):    # CF4-1 무형자산은 '상각'
         return 'depreciation'
     if h.startswith('처분'):
         return 'disposal'
@@ -1258,7 +1285,7 @@ def _f1_col_key(header):
     return None
 
 
-def extract_f1_ppe(file_path, sheet_name='CF4', max_row_scan=90):
+def extract_f1_ppe(file_path, sheet_name='CF4', max_row_scan=90, sections=None):
     """CF4(CF정보-유형자산) 시트 1~3번 변동표를 계정(코드)별로 읽는다 (로컬 통화).
 
     섹션마다 A열 제목('1. 취득가액 변동' 등) 아래 B열='Code' 머리글 행을 찾고, 그 아래 B열에
@@ -1290,7 +1317,7 @@ def extract_f1_ppe(file_path, sheet_name='CF4', max_row_scan=90):
 
     rows = sorted(rows_data)
     lines = []
-    for sec_key, _label, title_re in F1_SECTIONS:
+    for sec_key, _label, title_re in (sections or F1_SECTIONS):
         start = next((r for r in rows if title_re.search(str(rows_data[r].get(1) or ''))), None)
         if start is None:
             continue
@@ -1334,7 +1361,8 @@ def build_f1_ppe_excel(agg_data, output_path):
     wb = Workbook()
     ws = wb.active
     ws.title = '합계'
-    ws.cell(1, 1, 'F1 1. 유형자산 변동 합산 (CF4 · 기초=전기말Spot / 변동=Avg / 기말=당기말Spot)').font = _XL_TITLE
+    ws.cell(1, 1, f"{agg_data.get('title') or 'F1 1. 유형자산 변동'} 합산 ({agg_data.get('sheet_name') or 'CF4'} · "
+                  f"기초=전기말Spot / 변동=Avg / 기말=당기말Spot)").font = _XL_TITLE
     ws.cell(2, 1, f"결산기간 {agg_data.get('year')} · 스캔 {agg_data.get('scanned') or 0}개사 · "
                   f"입력 {agg_data.get('with_data_count') or 0}개사").font = _XL_DATA
     r = 4
@@ -1371,7 +1399,7 @@ def build_f1_ppe_excel(agg_data, output_path):
         r += 1
     net = agg_data.get('net_table')
     if net:
-        ws.cell(r, 1, '유형자산 순액 변동 (연결조정 반영 후 · 취득가액 − 감가상각누계액 − 손상차손누계액)').font = _XL_SEC_FONT
+        ws.cell(r, 1, agg_data.get('net_title') or '유형자산 순액 변동 (연결조정 반영 후 · 취득가액 − 감가상각누계액 − 손상차손누계액)').font = _XL_SEC_FONT
         ws.cell(r, 1).fill = _XL_SEC_FILL
         r += 1
         for j, h in enumerate(['구분', ''] + [l for _k, l in net['cats']], 1):
@@ -7066,9 +7094,11 @@ def build_all_in_one_excel(year, all_aggs, output_path):
                               agg.get('grand_total_krw') or 0))
 
     # ─── F1 1. 유형자산 변동 (CF4) ───────────────────────────
-    agg = all_aggs.get('f1_ppe') or {}
-    if agg:
-        sheet = 'F1_1_유형자산변동'
+    for _fkey, sheet, _ftitle, _fnet_sheet, _fname in (
+            ('f1_ppe', 'F1_1_유형자산변동', 'F1 1. 유형자산 변동 (CF4', 'F1_1-1_유형자산순액', '유형자산'),
+            ('f2_intangible', 'F2_1_무형자산변동', 'F2 1. 무형자산 변동 (CF4-1', 'F2_1-1_무형자산순액', '무형자산')):
+      agg = all_aggs.get(_fkey) or {}
+      if agg:
         col_defs = [('구분', 14, 'section_label', 'text'), ('코드', 11, 'code', 'text'),
                     ('계정과목', 26, 'name', 'text')]
         for k, lbl in F1_COLS[:-1]:
@@ -7089,23 +7119,23 @@ def build_all_in_one_excel(year, all_aggs, output_path):
                     rows_all.append(dict(row, section_label=f"{sec['label']} {suffix}"))
                 rows_all.append(dict(sec.get(tkey) or {}, section_label=f"{sec['label']} {suffix}",
                                      code='', name='소계'))
-        _aio_write_section(wb, sheet, 'F1 1. 유형자산 변동 (CF4 · 기초=전기말Spot / 변동=Avg / 기말=당기말Spot)',
+        _aio_write_section(wb, sheet, _ftitle + ' · 기초=전기말Spot / 변동=Avg / 기말=당기말Spot)',
             [('결산기간', agg.get('year'), 'text'),
              ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
              ('입력 회사 수', agg.get('with_data_count') or 0, 'int')]
             + [(f"{s['label']} 기말 KRW", (s.get('total') or {}).get('krw_ending') or 0, 'num')
                for s in agg.get('sections') or []],
             col_defs, rows_all)
-        sections_meta.append((sheet, '유형자산 변동', '취득가액 기말 KRW',
+        sections_meta.append((sheet, f'{_fname} 변동', f"{(agg.get('sections') or [{}])[0].get('label', '')} 기말 KRW",
                               ((agg.get('sections') or [{}])[0].get('total') or {}).get('krw_ending') or 0))
         net = agg.get('net_table')
         if net:
-            sheet = 'F1_1-1_유형자산순액'
+            sheet = _fnet_sheet
             col_defs = [('구분', 22, 'label', 'text')] + [(f'{l}(KRW)', 18, k, 'num') for k, l in net['cats']]
-            _aio_write_section(wb, sheet, '유형자산 순액 변동 (연결조정 반영 후 · 취득가액 − 감가상각누계액 − 손상차손누계액)',
+            _aio_write_section(wb, sheet, agg.get('net_title') or f'{_fname} 순액 변동 (연결조정 반영 후)',
                 [('결산기간', agg.get('year'), 'text'), ('비고', net.get('note'), 'text')],
                 col_defs, [dict(nr['values'], label=nr['label']) for nr in net['rows']])
-            sections_meta.append((sheet, '유형자산 순액 변동', '기말 순액 KRW',
+            sections_meta.append((sheet, f'{_fname} 순액 변동', '기말 순액 KRW',
                                   next((nr['values'].get('total') or 0 for nr in net['rows'] if nr['key'] == 'ending'), 0)))
 
     # ─── TX 시트 — 법인세 합산 (1 / 3 / 3-1 / 4 / 5 / 5-1) ─────

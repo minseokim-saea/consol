@@ -225,6 +225,12 @@
             F1 유형자산<span class="badge">1</span>
           </button>
         </li>
+        <li class="nav-item">
+          <button class="nav-link" data-sheet="F2" type="button"
+                  onclick="selectSheet('F2')">
+            F2 무형자산<span class="badge">1</span>
+          </button>
+        </li>
         <li class="nav-section">법인세</li>
         <li class="nav-item">
           <button class="nav-link" data-sheet="TX" type="button"
@@ -667,6 +673,21 @@
           </div>
         </div>
 
+        <!-- F2 탭 -->
+        <div class="sheet-pane" id="tabF2" style="display:none;">
+          <div class="agg-list-group">
+            <button type="button" class="agg-item" id="aggF2INT"
+                    onclick="selectAgg('f2-intangible')">
+              <span class="agg-key">1</span>
+              <i class="bi bi-lightbulb agg-icon"></i>
+              <div class="flex-grow-1">
+                <div class="agg-title">무형자산 변동 (CF4-1)</div>
+                <div class="agg-desc">연결정산표 회사 패키지 CF4-1 시트 — 1. 장부가액 변동을 계정별로 합산 (기초=전기말 Spot / 변동=Avg / 기말=당기말 Spot, 환율변동효과 별도) · 연결조정 · 순액 변동표.</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
         <!-- TX 탭 -->
         <div class="sheet-pane" id="tabTX" style="display:none;">
           <div class="agg-list-group">
@@ -832,6 +853,7 @@ const AGG_ITEM_ID = {
   'a6-derivatives':          'aggA6DV',
   'a7-equity-method':        'aggA7EM',
   'f1-ppe':                  'aggF1PPE',
+  'f2-intangible':           'aggF2INT',
   'tx-deferred-tax-changes': 'aggTXDTC',
   'tx-income-tax-breakdown': 'aggTXBR',
   'tx-equity-deferred-tax':  'aggTXEQ',
@@ -928,7 +950,7 @@ async function runAgg() {
     else if (selected === 'a5-lease-pl') renderA5LeasePL(data);
     else if (selected === 'a6-derivatives') renderA6Derivatives(data);
     else if (selected === 'a7-equity-method') renderA7EquityMethod(data);
-    else if (selected === 'f1-ppe') renderF1Ppe(data);
+    else if (selected === 'f1-ppe' || selected === 'f2-intangible') renderF1Ppe(data);
     else if (selected === 'tx-deferred-tax-changes') renderTXDeferredChanges(data);
     else if (selected === 'tx-income-tax-breakdown') renderTXIncomeBreakdown(data);
     else if (selected === 'tx-equity-deferred-tax') renderTXEquityDeferred(data);
@@ -1839,24 +1861,28 @@ async function saveF1ManualAdj(sec) {
     (values[el.dataset.code] = values[el.dataset.code] || {})[el.dataset.key] = v;
   });
   try {
-    const res = await fetch('/admin/note-aggregate/f1-ppe/manual-adj', {
+    const res = await fetch(`/admin/note-aggregate/${FX_API}/manual-adj`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({year: year, section: sec, values: values}),
     });
     const d = await res.json();
     if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
-    selectAgg('f1-ppe');
+    selectAgg(FX_API);
     runAgg();
   } catch (e) { alert('저장 실패: ' + e); }
 }
 
+// F1 유형자산(CF4) · F2 무형자산(CF4-1) 공용 — data.api 로 저장 주소를 고른다
+let FX_API = 'f1-ppe';
 function renderF1Ppe(data) {
+  FX_API = data.api || 'f1-ppe';
+  const sheetName = data.sheet_name || 'CF4';
   const area = document.getElementById('resultArea');
   const sections = data.sections || [];
   const errBlock = (data.errors && data.errors.length)
     ? `<div class="errors-block">
          <strong><i class="bi bi-exclamation-triangle me-1"></i>경고</strong>
-         <span class="small text-muted ms-2">CF4 시트 없음 또는 읽기 실패 ${data.errors.length}건</span>
+         <span class="small text-muted ms-2">${escHtml(sheetName)} 시트 없음 또는 읽기 실패 ${data.errors.length}건</span>
          <ul class="mb-0 mt-1 small">
            ${data.errors.map(e => `<li>${escHtml(e.company)} — ${escHtml(e.reason)}</li>`).join('')}
          </ul>
@@ -1869,10 +1895,8 @@ function renderF1Ppe(data) {
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
       <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
       <span><i class="bi bi-pencil-square me-1"></i>입력 <strong>${data.with_data_count || 0}</strong>개사</span>
-      <span>취득가액 기말 <strong>${fmtNum(endOf('cost'), 0)}</strong></span>
-      <span>감가상각누계액 기말 <strong>${fmtNum(endOf('accum_dep'), 0)}</strong></span>
-      <span>손상차손누계액 기말 <strong>${fmtNum(endOf('accum_imp'), 0)}</strong></span>
-      <span>장부금액 <strong class="text-warning">${fmtNum(endOf('cost') + endOf('accum_dep') + endOf('accum_imp'), 0)}</strong></span>
+      ${sections.map(s => `<span>${escHtml(s.label)} 기말 <strong>${fmtNum(endOf(s.key), 0)}</strong></span>`).join('')}
+      ${sections.length > 1 ? `<span>장부금액 <strong class="text-warning">${fmtNum(sections.reduce((a, s) => a + endOf(s.key), 0), 0)}</strong></span>` : ''}
       <span class="ms-auto d-flex align-items-center gap-2">
         <span class="text-muted small">결산기간: ${escHtml(data.year)}</span>${dlBtn}
       </span>
@@ -1887,7 +1911,7 @@ function renderF1Ppe(data) {
       <div class="card"><div class="empty-state">
         <i class="bi bi-inbox"></i>
         <h5 class="mt-2 mb-1">입력된 데이터가 없습니다</h5>
-        <p class="mb-0">연결정산표 회사 패키지의 CF4 시트에 유형자산 변동 값이 있는 회사가 없습니다.</p>
+        <p class="mb-0">연결정산표 회사 패키지의 ${escHtml(sheetName)} 시트에 ${escHtml(data.asset_name || '유형자산')} 변동 값이 있는 회사가 없습니다.</p>
       </div></div>`;
     return;
   }
@@ -1956,13 +1980,15 @@ function renderF1Ppe(data) {
         </table>
       </div>
     </details>`;
-  area.innerHTML = summary + errBlock + sections.map(secBlock).join('') + detailBlock + f1NetBlock(data.net_table);
+  area.innerHTML = summary + errBlock + sections.map(secBlock).join('') + detailBlock + f1NetBlock(data.net_table, data.net_title);
 }
 
 // 연결조정 반영 후 순액(취득가액 − 감가상각누계액 − 손상차손누계액) 변동표 — DART 8.1 모양, 원
 // 자산 구분마다 [계산 | 수기조정 | 수기조정 후] 열. 수기조정은 구분별 합계 0 (재분류) 이어야 저장된다.
-function f1NetBlock(net) {
+let FX_NET_CATS = {};
+function f1NetBlock(net, title) {
   if (!net || !(net.rows || []).length) return '';
+  FX_NET_CATS = Object.fromEntries(net.cats || []);
   const th = v => {
     const n = Math.round(v || 0);
     return n === 0 ? '-' : n < 0 ? `(${fmtNum(-n, 0)})` : fmtNum(n, 0);
@@ -1984,7 +2010,7 @@ function f1NetBlock(net) {
     <div class="category-block">
       <div class="category-head">
         <span class="category-key">순액</span>
-        <span class="category-name">유형자산 변동내역 — 연결조정 반영 후 순액 (취득가액 − 감가상각누계액 − 손상차손누계액)</span>
+        <span class="category-name">${escHtml(title || '유형자산 순액 변동 (연결조정 반영 후 · 취득가액 − 감가상각누계액 − 손상차손누계액)')}</span>
         <span class="ms-auto small text-muted">(단위: 원)</span>
       </div>
       <div class="px-3 pt-2 pb-1 d-flex align-items-center gap-2">
@@ -2033,7 +2059,7 @@ async function saveF1NetAdj() {
     (values[el.dataset.row] = values[el.dataset.row] || {})[el.dataset.cat] = v;
     sums[el.dataset.cat] = (sums[el.dataset.cat] || 0) + n;
   }
-  const catName = {land: '토지', building: '건물', machinery: '기계장치', other: '기타'};
+  const catName = FX_NET_CATS;
   const bad = Object.entries(sums).filter(([_c, t]) => Math.abs(t) >= 0.5);
   if (bad.length) {
     alert('수기조정 합계가 0 이 아니라 저장하지 않았습니다.\n' +
@@ -2041,13 +2067,13 @@ async function saveF1NetAdj() {
     return;
   }
   try {
-    const res = await fetch('/admin/note-aggregate/f1-ppe/net-adj', {
+    const res = await fetch(`/admin/note-aggregate/${FX_API}/net-adj`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({year: year, values: values}),
     });
     const d = await res.json();
     if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
-    selectAgg('f1-ppe');
+    selectAgg(FX_API);
     runAgg();
   } catch (e) { alert('저장 실패: ' + e); }
 }
