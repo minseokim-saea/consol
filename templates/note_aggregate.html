@@ -2731,19 +2731,22 @@ function renderL4TableSection(data, opts) {
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
       <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
       <span><i class="bi bi-pencil-square me-1"></i>입력 <strong>${data.with_rows || 0}</strong>개사</span>
-      ${ex.length
-        ? `<span>전체 KRW 합계 <strong>${fmtNum(grossTotal, 0)}</strong></span>
-           <span>중복 제외 <strong class="text-danger">(${fmtNum(exTotal, 0)})</strong></span>
-           <span><i class="bi bi-coin me-1"></i>제외 후 합계 <strong class="text-warning">${fmtNum(data.grand_total_krw, 0)}</strong></span>`
-        : `<span><i class="bi bi-coin me-1"></i>전체 KRW 합계 <strong class="text-warning">${fmtNum(data.grand_total_krw, 0)}</strong></span>`}
+      <span><i class="bi bi-coin me-1"></i>전체 KRW 합계${ex.length ? ' (중복 제외 후)' : ''} <strong class="text-warning">${fmtNum(data.grand_total_krw, 0)}</strong></span>
       <span class="ms-auto d-flex align-items-center gap-2">
         <span class="text-muted small">결산기간: ${escHtml(data.year)}</span>
         ${dlBtn}
       </span>
     </div>`;
 
-  const byCur = data.total_by_currency || {};
+  const byCur = JSON.parse(JSON.stringify(data.total_by_currency || {}));
+  ex.forEach(r => {                       // 통화 줄은 중복 포함 금액
+    const t = byCur[r.currency || 'KRW'] = byCur[r.currency || 'KRW'] || {local: 0, krw: 0};
+    t.local += r.local || 0; t.krw += r.krw || 0;
+  });
   const curKeys = Object.keys(byCur).sort();
+  const exCompanies = [...new Set(ex.map(r => r.company))].join(', ');
+  const exCurs = [...new Set(ex.map(r => r.currency || 'KRW'))];
+  const exLocal = ex.reduce((a, r) => a + (r.local || 0), 0);
   const curBlock = curKeys.length
     ? `<div class="category-block">
          <div class="category-head">
@@ -2761,9 +2764,19 @@ function renderL4TableSection(data, opts) {
                  <td class="num">${fmtNum(byCur[cur].local, 0)}</td>
                  <td class="num num-krw">${fmtNum(byCur[cur].krw, 0)}</td>
                </tr>`).join('')}
+               ${ex.length ? `<tr>
+                 <td>중복 제외 (${escHtml(exCompanies)})${exCurs.length === 1 ? ` <span class="badge-cur">${escHtml(exCurs[0])}</span>` : ''}</td>
+                 <td class="num text-danger">${exCurs.length === 1 ? '-' + fmtNum(exLocal, 0) : ''}</td>
+                 <td class="num text-danger">-${fmtNum(exTotal, 0)}</td>
+               </tr>
+               <tr class="table-light">
+                 <td><strong>합계</strong></td><td></td>
+                 <td class="num num-krw"><strong>${fmtNum(data.grand_total_krw, 0)}</strong></td>
+               </tr>` : ''}
              </tbody>
            </table>
          </div>
+         ${ex.length ? `<div class="small text-muted px-3 py-2">* ${escHtml(data.excluded_reason || '')}</div>` : ''}
        </div>`
     : '';
 
@@ -2810,44 +2823,14 @@ function renderL4TableSection(data, opts) {
             ${opts.columns.map(c => `<th${c.type === 'num' || c.type === 'spot' || c.type === 'krw' ? ' class="num"' : ''}>${escHtml(c.label)}</th>`).join('')}
           </tr></thead>
           <tbody>
-            ${rows.concat(ex.map(r => Object.assign({}, r, {_ex: true})))
-                .sort((a, b) => (a.company || '').localeCompare(b.company || ''))
-                .map(r => r._ex
-                  ? `<tr class="text-muted" style="text-decoration:line-through" title="${escHtml(data.excluded_reason || '')}">${
-                      opts.columns.map(c => renderCell(c, r)).join('')}</tr>`
-                  : `<tr>${opts.columns.map(c => renderCell(c, r)).join('')}</tr>`).join('')}
-            ${ex.length ? (() => {
-              const span = opts.columns.length - 1;
-              const tr = (lab, v, cls) => `<tr class="table-light"><td colspan="${span}" class="text-end"><strong>${lab}</strong></td>
-                <td class="num ${cls}"><strong>${v}</strong></td></tr>`;
-              const krwIdx = opts.columns.findIndex(c => c.type === 'krw');
-              if (krwIdx !== opts.columns.length - 1 && krwIdx >= 0) {
-                const after = opts.columns.length - krwIdx - 1;
-                return [['합계 (전체)', fmtNum(grossTotal, 0), ''],
-                        [`중복 제외 (${escHtml([...new Set(ex.map(r => r.company))].join(', '))})`, '(' + fmtNum(exTotal, 0) + ')', 'text-danger'],
-                        ['합계 (중복 제외 후)', fmtNum(data.grand_total_krw, 0), 'num-krw']]
-                  .map(([l, v, cls]) => `<tr class="table-light"><td colspan="${krwIdx}" class="text-end"><strong>${l}</strong></td>
-                     <td class="num ${cls}"><strong>${v}</strong></td><td colspan="${after}"></td></tr>`).join('');
-              }
-              return tr('합계 (전체)', fmtNum(grossTotal, 0), '')
-                + tr(`중복 제외 (${escHtml([...new Set(ex.map(r => r.company))].join(', '))})`, '(' + fmtNum(exTotal, 0) + ')', 'text-danger')
-                + tr('합계 (중복 제외 후)', fmtNum(data.grand_total_krw, 0), 'num-krw');
-            })() : ''}
+            ${rows.concat(ex).sort((x, y) => (x.company || '').localeCompare(y.company || ''))
+                .map(r => `<tr>${opts.columns.map(c => renderCell(c, r)).join('')}</tr>`).join('')}
           </tbody>
         </table>
       </div>
     </div>`;
 
-  const exBlock = ex.length
-    ? `<div class="alert alert-warning py-2 px-3 mb-3 small">
-         <i class="bi bi-dash-circle me-1"></i><strong>합계 제외 ${ex.length}건
-         (${fmtNum(data.excluded_total_krw || 0, 0)}원)</strong> — ${escHtml(data.excluded_reason || '')}
-         <ul class="mb-0 mt-1">
-           ${ex.map(r => `<li>${escHtml(r.company)} · ${escHtml(r.pledgee || r.insurer || '')} · ${escHtml(r.currency)} ${fmtNum(r.local || 0, 0)}</li>`).join('')}
-         </ul>
-       </div>`
-    : '';
-  area.innerHTML = summary + exBlock + errBlock + curBlock + detailBlock;
+  area.innerHTML = summary + errBlock + curBlock + detailBlock;
 }
 
 function renderL4GuaranteesProvided(data) {

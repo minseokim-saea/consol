@@ -4281,7 +4281,7 @@ def admin_note_aggregate_l4_pledged_proceeds():
         year, extract_l4_pledged_proceeds, '8-2',
         ['pledgee', 'description'])
     _l4_exclude_companies(agg, L4_PLEDGE_DUP_COMPANIES,
-                          '세아상역(개별)의 질권설정액은 글로벌세아와 중복되어 합계에서 제외')
+                          '세아상역(개별) 금액은 글로벌세아와 중복되어 제외합니다.')
     _attach_l4_excel(agg, year, build_l4_pledged_proceeds_excel,
                      'L4_보험수익금질권', '8-2')
     return jsonify(agg)
