@@ -5792,7 +5792,7 @@ def admin_note_aggregate_f1_ppe_manual_adj():
 @require_permission('note.aggregate')
 def admin_note_aggregate_f1_ppe_net_adj():
     """F1 순액 변동표 수기조정 — {year, values: {줄키: {land|building|machinery|other: 금액}}}.
-    그 기간 값을 통째로 바꾼다 (빈값은 지움). 넣은 금액은 기타(*)에서 자동 상계."""
+    그 기간 값을 통째로 바꾼다 (빈값은 지움). 자산 구분별 수기조정 합계가 0 이 아니면 저장하지 않는다."""
     body = request.get_json(silent=True) or {}
     year = (body.get('year') or '').strip()
     if not _valid_year(year):
@@ -5816,6 +5816,11 @@ def admin_note_aggregate_f1_ppe_net_adj():
                 row[cat] = v
         if row:
             vals[rk] = row
+    labels = dict(F1_NET_CATS)
+    bad = [f"{labels[c]} {sum((vals.get(rk) or {}).get(c, 0) for rk in vals):,.0f}"
+           for c in labels if abs(sum((vals.get(rk) or {}).get(c, 0) for rk in vals)) >= 0.5]
+    if bad:
+        return jsonify({'error': '수기조정 합계가 0 이 아닙니다 — ' + ', '.join(bad)}), 400
     with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
         data = _load_note_agg_manuals()
         ys = data.setdefault('f1_net_adj', {})
