@@ -28,6 +28,9 @@
       sum_above  — true 면 expr 대신 표에서 이 행 위의 같은 열 값 합계 (이번에 채우는 칸은 새 값,
                    확인필요 칸과 채우지 않는 칸은 틀 값). 합계 행이 표 안의 행들과 맞는다.
   group_aliases — company_master 에 없는 그룹 회사 이름 (피투자회사명 표기가 다른 경우)
+  sentences[] — 주석 문장 속 숫자 (표가 아닌 문단). {id, name, text, sheet, expr, unit}
+      text — 문장 일부, 숫자 자리는 {N} (예: '투자부동산 중 토지의 공시지가는 {N}백만원'). 공백은 무시하고 찾는다.
+      expr — 표 cells 와 같은 계산식, unit 으로 나눠 반올림 (예: 1000000 = 백만원). 음수·0 도 그대로 숫자로.
   tables[].by_name — 표 행을 시트 행과 이름으로 맞춰 채운다 (회사별 명세 표)
       key      — 시트의 이름 열 (예: '피투자회사명')
       cols     — {DSD 열: 계산식} (예: {'당기말/장부금액': '[장부가(KRW)]'})
@@ -438,6 +441,40 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
             planned[id(cell)] = item
             old_v, new_v = parse_amount(item['old']), parse_amount(item['new'])
             item['status'] = 'ok' if old_v is not None and new_v is not None and old_v == new_v else 'changed'
+    out += plan_sentences(doc, sheets, mapping.get('sentences') or [])
+    return out
+
+
+def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list) -> list[dict]:
+    """sentences[] — 문단 속 숫자 하나를 주석합산 값으로 바꾼다 (위 설명 참고).
+    DSD 원문에서 text 를 찾되 글자 사이 공백·줄바꿈·태그는 무시한다. 숫자 자리 = {N}."""
+    out = []
+    for c in conf:
+        item = dict(table_id=c.get('id', ''), table_name=c.get('name', ''), row='문장', col='숫자',
+                    old='', new='', raw=None, status='error', message='', review=bool(c.get('review')),
+                    sheet=c.get('sheet', ''), expr=c.get('expr', ''))
+        out.append(item)
+        before, _, after = c['text'].partition('{N}')
+        gap = r'(?:\s|&nbsp;|<[^>]*>)*'
+        lit = lambda s: gap.join(re.escape(ch) for ch in re.sub(r'\s+', '', s))
+        m = re.search(lit(before) + gap + r'(-?[\d,]+(?:\.\d+)?)' + gap + lit(after), doc.text)
+        if not m:
+            item['message'] = f"DSD 에서 문장을 찾지 못함: {c['text']}"
+            continue
+        a, b = m.span(1)
+        item['row'] = re.sub(r'\s+', ' ', c['text'].replace('{N}', '□'))
+        item['old'] = m.group(1)
+        try:
+            raw = evaluate(sheets, c.get('sheet', ''), c['expr'])
+        except Exception as e:  # noqa: BLE001
+            item['message'] = str(e)
+            continue
+        unit = c.get('unit', 1) or 1
+        v = int(abs(raw) / unit + 0.5) * (1 if raw >= 0 else -1)
+        item['raw'] = raw
+        item['new'] = f'{v:,}'
+        item['_span'] = (a, b)
+        item['status'] = 'ok' if parse_amount(item['old']) == v else 'changed'
     return out
 
 
@@ -453,6 +490,11 @@ def apply(doc: DSDDocument, results: list[dict], selected=None) -> int:
         if it.get('_insert'):                   # 틀에 없는 재무제표 줄 추가
             doc.insert_at(*it['_insert'])
             n += 1
+            continue
+        if it.get('_span'):                     # 문장 속 숫자 (sentences)
+            if it['status'] == 'changed':
+                doc.replace_span(*it['_span'], it['new'])
+                n += 1
             continue
         cell = it.get('_cell')
         # 값이 같은 칸(ok)은 원문(정렬용 공백 등)을 그대로 둔다
