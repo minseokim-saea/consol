@@ -441,40 +441,60 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
             planned[id(cell)] = item
             old_v, new_v = parse_amount(item['old']), parse_amount(item['new'])
             item['status'] = 'ok' if old_v is not None and new_v is not None and old_v == new_v else 'changed'
-    out += plan_sentences(doc, sheets, mapping.get('sentences') or [])
+    out += plan_sentences(doc, sheets, mapping.get('sentences') or [], bool(mapping.get('_carry')))
     return out
 
 
-def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list) -> list[dict]:
-    """sentences[] — 문단 속 숫자 하나를 주석합산 값으로 바꾼다 (위 설명 참고).
-    DSD 원문에서 text 를 찾되 글자 사이 공백·줄바꿈·태그는 무시한다. 숫자 자리 = {N}."""
+def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool = False) -> list[dict]:
+    """sentences[] — 문단 속 숫자를 주석합산 값으로 바꾼다 (위 설명 참고).
+    DSD 원문에서 text 를 찾되 글자 사이 공백·줄바꿈·태그는 무시한다.
+    숫자 자리: {N} = 당기 (sheet·expr 값), {P} = 전기 — carry(틀이 작년 DSD)면 틀의 {N} 숫자를 옮기고,
+    아니면(같은 해 틀) 그대로 둔다."""
     out = []
+    gap = r'(?:\s|&nbsp;|<[^>]*>)*'
+    lit = lambda x: gap.join(re.escape(ch) for ch in re.sub(r'\s+', '', x))
     for c in conf:
-        item = dict(table_id=c.get('id', ''), table_name=c.get('name', ''), row='문장', col='숫자',
+        parts = re.split(r'(\{[NP]\})', c['text'])
+        slots = [x[1] for x in parts if x in ('{N}', '{P}')]
+        base = dict(table_id=c.get('id', ''), table_name=c.get('name', ''), col='숫자',
                     old='', new='', raw=None, status='error', message='', review=bool(c.get('review')),
-                    sheet=c.get('sheet', ''), expr=c.get('expr', ''))
-        out.append(item)
-        before, _, after = c['text'].partition('{N}')
-        gap = r'(?:\s|&nbsp;|<[^>]*>)*'
-        lit = lambda s: gap.join(re.escape(ch) for ch in re.sub(r'\s+', '', s))
-        m = re.search(lit(before) + gap + r'(-?[\d,]+(?:\.\d+)?)' + gap + lit(after), doc.text)
+                    sheet=c.get('sheet', ''), expr=c.get('expr', ''),
+                    row=re.sub(r'\s+', ' ', c['text'].replace('{N}', '□').replace('{P}', '■')))
+        items = [dict(base, col='당기' if k == 'N' else '전기') if len(slots) > 1 else dict(base)
+                 for k in slots]
+        for k, it in zip(slots, items):
+            if k == 'P':
+                it.update(sheet='', expr='틀의 당기 숫자 (작년 DSD 면)')
+        out += items
+        pat = ''.join(gap + r'(-?[\d,]+(?:\.\d+)?)' + gap if x in ('{N}', '{P}') else lit(x) for x in parts)
+        m = re.search(pat, doc.text)
         if not m:
-            item['message'] = f"DSD 에서 문장을 찾지 못함: {c['text']}"
+            for it in items:
+                it['message'] = f"DSD 에서 문장을 찾지 못함: {c['text']}"
             continue
-        a, b = m.span(1)
-        item['row'] = re.sub(r'\s+', ' ', c['text'].replace('{N}', '□'))
-        item['old'] = m.group(1)
-        try:
-            raw = evaluate(sheets, c.get('sheet', ''), c['expr'])
-        except Exception as e:  # noqa: BLE001
-            item['message'] = str(e)
-            continue
-        unit = c.get('unit', 1) or 1
-        v = int(abs(raw) / unit + 0.5) * (1 if raw >= 0 else -1)
-        item['raw'] = raw
-        item['new'] = f'{v:,}'
-        item['_span'] = (a, b)
-        item['status'] = 'ok' if parse_amount(item['old']) == v else 'changed'
+        olds = {k: m.group(n + 1) for n, k in enumerate(slots)}
+        for n, (k, it) in enumerate(zip(slots, items)):
+            a, b = m.span(n + 1)
+            it['old'] = m.group(n + 1)
+            if k == 'N':
+                try:
+                    raw = evaluate(sheets, c.get('sheet', ''), c['expr'])
+                except Exception as e:  # noqa: BLE001
+                    it['message'] = str(e)
+                    continue
+                unit = c.get('unit', 1) or 1
+                v = int(abs(raw) / unit + 0.5) * (1 if raw >= 0 else -1)
+                it['raw'] = raw
+                it['new'] = f'{v:,}'
+            else:
+                v = parse_amount(olds['N'] if carry else it['old'])
+                v = int(round(v)) if v is not None else None
+                it['raw'] = v
+                it['new'] = f'{v:,}' if v is not None else it['old']
+                if not carry:
+                    it['message'] = '틀이 같은 해 DSD — 전기 숫자는 그대로'
+            it['_span'] = (a, b)
+            it['status'] = 'ok' if parse_amount(it['old']) == v else 'changed'
     return out
 
 

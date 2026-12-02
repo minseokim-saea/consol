@@ -9681,6 +9681,8 @@ def _dsd_prepare(doc, period, notes_path, fs_rows, do_roll):
     mapping = dsd_builder.load_mapping()
     # 피투자회사가 그룹 회사인 지분(연결조정으로 제거)을 빼는 필터용
     mapping['_group_companies'] = [c.get('name') for c in (_load_company_master().get('companies') or [])]
+    # 틀이 작년(이전 연도) DSD 면 문장 속 전기 숫자({P}) = 틀의 당기 숫자 — 이월 체크와 무관
+    mapping['_carry'] = bool(tyear) and tyear < int(period[:4])
     results = dsd_builder.plan(doc, dsd_builder.NoteSheets(notes_path), mapping)
     if fs_rows:
         results += dsd_fs.plan_fs(doc, fs_rows)
