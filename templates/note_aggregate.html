@@ -1782,6 +1782,74 @@ function renderA3IpRoll(data) {
   });
 }
 
+// F1 섹션 합산표 아래 — 계정별 연결조정(기초·변동 수기, 기말=분개, 환율 자동) / 연결조정 반영 후
+function f1AdjBlock(s, cols, cell) {
+  if (!s.adj_rows) return '';
+  const inp = (r, k) => {
+    const m = r.manual || {};
+    return `<input type="text" class="form-control form-control-sm text-end mt-1 f1-adj-inp"
+             data-sec="${escHtml(s.key)}" data-code="${escHtml(r.code)}" data-key="${k}"
+             style="min-width:110px" placeholder="수기 (원)"
+             value="${m[k] === undefined || m[k] === null ? '' : escHtml(String(m[k]))}">`;
+  };
+  // 조정만 있는 계정도 수기 입력할 수 있게 — 합산 계정 + 조정 계정
+  const codes = new Set((s.adj_rows || []).map(r => r.code));
+  const extra = (s.rows || []).filter(r => !codes.has(r.code)).map(r => ({code: r.code, name: r.name, manual: {}}));
+  const adjRows = (s.adj_rows || []).concat(extra).sort((a, b) => a.code < b.code ? -1 : 1);
+  const adjCell = (r, k) => {
+    if (k === 'fx_effect') return `<td class="num text-info">${fmtNum(r.krw_fx_effect || 0, 0)}</td>`;
+    if (k === 'ending') return `<td class="num">${fmtNum(r.krw_ending || 0, 0)}</td>`;
+    return `<td class="num"><div>${fmtNum(r['krw_' + k] || 0, 0)}</div>${inp(r, k)}${
+      k === 'beginning' && r.opening_source ? `<div class="small text-muted">${escHtml(r.opening_source)}</div>` : ''}</td>`;
+  };
+  return `
+      <div class="px-3 pt-3 pb-1 d-flex align-items-center gap-2">
+        <strong class="small">연결조정</strong>
+        <button class="btn btn-sm btn-outline-primary" type="button"
+                onclick="saveF1ManualAdj('${escHtml(s.key)}')">수기값 저장</button>
+        <span class="small text-muted">기말 = 연결조정분개(모든 그룹, 조정·내부거래) 계정 차변 − 대변 · 기초 = 수기 또는 전년 4분기 분개 · 변동 = 수기 · 환율변동효과 = 자동</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table table-sm mb-0">
+          <thead><tr><th>코드</th><th>계정과목</th>${cols.map(([_k, l]) => `<th class="num">${escHtml(l)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${adjRows.map(r => `<tr class="table-light"><td>${escHtml(r.code)}</td><td>${escHtml(r.name)}</td>${cols.map(([k]) => adjCell(r, k)).join('')}</tr>`).join('')}
+            <tr><td></td><td><strong>연결조정 합계</strong></td>${cols.map(([k]) => cell(s.adj_total || {}, k, true)).join('')}</tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="px-3 pt-3 pb-1"><strong class="small">연결조정 반영 후</strong></div>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr><th>코드</th><th>계정과목</th>${cols.map(([_k, l]) => `<th class="num">${escHtml(l)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${(s.after_rows || []).map(r => `<tr><td>${escHtml(r.code)}</td><td>${escHtml(r.name)}</td>${cols.map(([k]) => cell(r, k, false)).join('')}</tr>`).join('')}
+            <tr class="table-light"><td></td><td><strong>연결조정 반영 후 합계</strong></td>${cols.map(([k]) => cell(s.after_total || {}, k, true)).join('')}</tr>
+          </tbody>
+        </table>
+      </div>`;
+}
+
+async function saveF1ManualAdj(sec) {
+  const year = document.getElementById('yearSelect').value;
+  const values = {};
+  document.querySelectorAll(`.f1-adj-inp[data-sec="${sec}"]`).forEach(el => {
+    const v = (el.value || '').trim();
+    if (v === '') return;
+    (values[el.dataset.code] = values[el.dataset.code] || {})[el.dataset.key] = v;
+  });
+  try {
+    const res = await fetch('/admin/note-aggregate/f1-ppe/manual-adj', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({year: year, section: sec, values: values}),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
+    selectAgg('f1-ppe');
+    runAgg();
+  } catch (e) { alert('저장 실패: ' + e); }
+}
+
 function renderF1Ppe(data) {
   const area = document.getElementById('resultArea');
   const sections = data.sections || [];
@@ -1851,6 +1919,7 @@ function renderF1Ppe(data) {
           </tbody>
         </table>
       </div>
+      ${f1AdjBlock(s, cols, cell)}
     </div>`;
   };
   const det = data.detail || [];

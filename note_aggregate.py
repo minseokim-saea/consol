@@ -1276,16 +1276,24 @@ def build_f1_ppe_excel(agg_data, output_path):
             c.font = _XL_HDR_FONT; c.fill = _XL_HDR_FILL
             c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
         r += 1
-        for row in list(sec.get('rows') or []) + [dict(sec.get('total') or {}, code='', name='합계')]:
-            ws.cell(r, 1, row.get('code')).font = _XL_DATA
-            ws.cell(r, 2, row.get('name')).font = _XL_DATA
-            for j, (k, _l) in enumerate(cols, 3):
-                c = ws.cell(r, j, row.get(f'krw_{k}') or 0)
-                c.number_format = _XL_NUM_FMT
-                c.font = _XL_TOTAL_FONT if row.get('name') == '합계' else _XL_DATA
-                if row.get('name') == '합계':
-                    c.fill = _XL_TOTAL_FILL
-            r += 1
+        blocks = [('', sec.get('rows') or [], sec.get('total') or {})]
+        if sec.get('adj_rows') is not None:
+            blocks += [('연결조정', sec.get('adj_rows') or [], sec.get('adj_total') or {}),
+                       ('연결조정 반영 후', sec.get('after_rows') or [], sec.get('after_total') or {})]
+        for title, brows, btot in blocks:
+            if title:
+                ws.cell(r, 1, f"{sec['label']} — {title}").font = _XL_TOTAL_FONT
+                r += 1
+            for row in list(brows) + [dict(btot, code='', name='합계')]:
+                ws.cell(r, 1, row.get('code')).font = _XL_DATA
+                ws.cell(r, 2, row.get('name')).font = _XL_DATA
+                for j, (k, _l) in enumerate(cols, 3):
+                    c = ws.cell(r, j, row.get(f'krw_{k}') or 0)
+                    c.number_format = _XL_NUM_FMT
+                    c.font = _XL_TOTAL_FONT if row.get('name') == '합계' else _XL_DATA
+                    if row.get('name') == '합계':
+                        c.fill = _XL_TOTAL_FILL
+                r += 1
         r += 1
     ws.column_dimensions['A'].width = 11
     ws.column_dimensions['B'].width = 26
@@ -6980,6 +6988,15 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             for row in sec.get('rows') or []:
                 rows_all.append(dict(row, section_label=sec['label']))
             rows_all.append(dict(sec.get('total') or {}, section_label=sec['label'], code='', name='소계'))
+            # 연결조정 / 연결조정 반영 후 (구분 열로 나눔 — 주석에 쓸 때는 '반영 후' 구분을 고른다)
+            for suffix, key, tkey in (('연결조정', 'adj_rows', 'adj_total'),
+                                      ('연결조정 반영 후', 'after_rows', 'after_total')):
+                if sec.get(key) is None:
+                    continue
+                for row in sec.get(key) or []:
+                    rows_all.append(dict(row, section_label=f"{sec['label']} {suffix}"))
+                rows_all.append(dict(sec.get(tkey) or {}, section_label=f"{sec['label']} {suffix}",
+                                     code='', name='소계'))
         _aio_write_section(wb, sheet, 'F1 1. 유형자산 변동 (CF4 · 기초=전기말Spot / 변동=Avg / 기말=당기말Spot)',
             [('결산기간', agg.get('year'), 'text'),
              ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
