@@ -9766,6 +9766,9 @@ def dsd_report_preview():
                 fs_rows['IPROLL'] = ({c['cat']: c.get('adjusted_krw') or {} for c in ipr.get('consol_adj_cats') or []}
                                      or {cat: next((c for c in ipr.get('cat_totals') or [] if c.get('label') == lbl), {})
                                          for cat, lbl in A3_IP_ROLL_CATS})
+                # 주석 8.1 유형자산 변동 — 주석합산 F1 순액 변동표 '수기조정 후'
+                fs_rows['PPEROLL'] = {r['key']: r.get('values') or {}
+                                      for r in ((all_aggs.get('f1_ppe') or {}).get('net_table') or {}).get('rows') or []}
                 fs_path.write_text(json.dumps(fs_rows, ensure_ascii=False, default=str),
                                    encoding='utf-8')
         roll, pinfo, results = _dsd_prepare(doc, period, notes_path, fs_rows,

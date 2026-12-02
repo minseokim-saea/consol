@@ -89,6 +89,20 @@
     },
     "plug": "등", "total": "합계"
   },
+  "ppe_roll": {
+    "id": "8.1", "name": "유형자산 변동내역", "anchor": "당기 및 전기의 유형자산 변동내역", "caption": "(당기)",
+    "rows": {
+      "beginning": "기초", "acquisition": "취득", "disposal": "처분", "impairment": "손상 및 폐기",
+      "cip_transfer": "본계정대체", "depreciation": "감가상각",
+      "business_combination": "사업결합에 의한 증가|사업결합에 의한 증가 등",
+      "held_for_sale": "매각예정자산으로 대체", "to_investment_property": "투자부동산으로 대체",
+      "others": "기타|기타(*)", "ending": "기말", "cost": "취득원가", "accum": "상각누계액|감가상각누계액"
+    },
+    "var_keys": ["acquisition", "disposal", "impairment", "cip_transfer", "depreciation",
+                 "business_combination", "held_for_sale", "to_investment_property", "others"],
+    "cols": {"토지": "land", "건물": "building", "기계장치": "machinery", "기타": "other", "합계": "total"},
+    "plug": "others"
+  },
   "insert_label": {
     "CF": {"비지배지분과의 거래(유출)": "비지배지분과의 거래"}
   },

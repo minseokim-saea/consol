@@ -177,7 +177,94 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
         out += plan_afs_roll(doc, report, mapping['afs_roll'])
     if report.get('IPROLL') and mapping.get('ip_roll'):
         out += plan_ip_roll(doc, report, mapping['ip_roll'])
+    if report.get('PPEROLL') and mapping.get('ppe_roll'):
+        out += plan_ppe_roll(doc, report, mapping['ppe_roll'])
     return out
+
+
+def plan_ppe_roll(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
+    """주석 '유형자산 변동내역' (당기) 표 — 주석합산 F1 순액 변동표의 '수기조정 후' 금액(원).
+    report['PPEROLL'] = {줄 키: {land|building|machinery|other|total: 원}}
+
+    conf (dsd_fs_mapping.json ppe_roll):
+      rows : {줄 키: DSD 행 문구 ('|' 로 대안, 공백·(*) 무시)}
+      cols : {DSD 열 머리글: 자산 구분 키}  — 'total' 열은 같은 행 다른 열의 합
+      plug : 단수차이·틀에 없는 줄 금액을 넣는 줄 키 (기본 'others' = 기타(*))
+    열마다 기초 + 변동 = 기말 이 표 단위로 맞도록 plug 줄 = 기말 − 기초 − 다른 변동 줄."""
+    roll = report.get('PPEROLL') or {}
+    t = doc.find_table(conf['anchor'], int(conf.get('nth', 1)), conf.get('caption', ''))
+    base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''),
+            'sheet': '주석합산 F1 순액 변동표 (수기조정 후)', 'review': False}
+    if t is None:
+        return [dict(base, row='', col='', old='', new='', raw=None, status='error',
+                     expr='', message='DSD 에서 표를 찾지 못함')]
+    unit = _unit_of(t)
+
+    def rnd(x):
+        return int(abs(x) / unit + 0.5) * (1 if x >= 0 else -1)
+
+    def lk(x):
+        return _lab_key(x).replace('(*)', '')
+
+    heads = {c: h for c, h in t.col_headers().items() if c != 0}
+    col_conf = {lk(k): v for k, v in (conf.get('cols') or {}).items()}
+    cols = {ci: col_conf[lk(h)] for ci, h in heads.items() if lk(h) in col_conf}
+    lab_to_key = {}
+    for key, labs in (conf.get('rows') or {}).items():
+        for lab in str(labs).split('|'):
+            lab_to_key[lk(lab)] = key
+    found = {}                                   # 줄 키 → DSD 행
+    for r in t.body_rows():
+        key = lab_to_key.get(lk(next((x.text for x in r if x.col == 0), '')))
+        if key and key not in found:
+            found[key] = r
+    plug = conf.get('plug', 'others')
+    var_keys = conf.get('var_keys') or []
+    cats = [c for c in cols.values() if c != 'total']
+    vals = {}                                    # (줄 키, 구분) → 표 단위 값
+    exprs = {}
+    for c in cats:
+        for key in ['beginning', 'ending', 'cost', 'accum'] + var_keys:
+            vals[(key, c)] = rnd(float((roll.get(key) or {}).get(c) or 0))
+        missing = [k for k in var_keys if k != plug and k not in found and vals[(k, c)]]
+        others = vals[('ending', c)] - vals[('beginning', c)] - sum(
+            vals[(k, c)] for k in var_keys if k != plug and k in found)
+        diff = others - vals[(plug, c)] - sum(vals[(k, c)] for k in missing)
+        e = f"{plug} {fmt_amount(vals[(plug, c)], 0)}"
+        if missing:
+            e += ', 표에 없는 줄: ' + ', '.join(f'{k} {fmt_amount(vals[(k, c)], 0)}' for k in missing)
+        exprs[c] = f"기말 − 기초 − 다른 변동 줄 (= {e}, 단수차이 {fmt_amount(diff, 0) if diff else '0'})"
+        vals[(plug, c)] = others
+    out = []
+    for key, r in found.items():
+        lab = next((x.text for x in r if x.col == 0), '')
+        row_sum = 0
+        for ci, c in sorted(cols.items()):
+            if c == 'total':
+                continue
+            v = vals.get((key, c), 0)
+            row_sum += v
+            raw = float((roll.get(key) or {}).get(c) or 0)
+            expr = exprs[c] if key == plug else f'{key}.{c}'
+            out.append(_ppe_item(base, t, r, ci, heads, lab, v, raw, expr))
+        for ci, c in cols.items():
+            if c == 'total':
+                out.append(_ppe_item(base, t, r, ci, heads, lab, row_sum, row_sum * unit, '같은 행 다른 열의 합'))
+    return out
+
+
+def _ppe_item(base, t, r, ci, heads, lab, val, raw, expr):
+    cell = t.cell_at(r, ci)
+    it = dict(base, row=lab, col=heads.get(ci, ''), old=cell.text if cell is not None else '',
+              new=fmt_amount(val, 0), raw=raw, expr=expr, message='', status='error')
+    if cell is None:
+        it['message'] = '칸을 찾지 못함'
+        return it
+    it['dsd_table'] = t.index
+    it['_cell'] = cell
+    o, n = parse_amount(it['old']), parse_amount(it['new'])
+    it['status'] = 'ok' if (o is not None and n is not None and o == n) else 'changed'
+    return it
 
 
 def plan_ip_roll(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
