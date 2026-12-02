@@ -1959,11 +1959,11 @@ function renderF1Ppe(data) {
   area.innerHTML = summary + errBlock + sections.map(secBlock).join('') + detailBlock + f1NetBlock(data.net_table);
 }
 
-// 연결조정 반영 후 순액(취득가액 − 감가상각누계액 − 손상차손누계액) 변동표 — DART 8.1 모양, 천원
+// 연결조정 반영 후 순액(취득가액 − 감가상각누계액 − 손상차손누계액) 변동표 — DART 8.1 모양, 원
 function f1NetBlock(net) {
   if (!net || !(net.rows || []).length) return '';
   const th = v => {
-    const n = Math.round((v || 0) / 1000);
+    const n = Math.round(v || 0);
     return n === 0 ? '-' : n < 0 ? `(${fmtNum(-n, 0)})` : fmtNum(n, 0);
   };
   const bold = new Set(['ending']);
@@ -1972,7 +1972,7 @@ function f1NetBlock(net) {
       <div class="category-head">
         <span class="category-key">순액</span>
         <span class="category-name">유형자산 변동내역 — 연결조정 반영 후 순액 (취득가액 − 감가상각누계액 − 손상차손누계액)</span>
-        <span class="ms-auto small text-muted">(단위: 천원)</span>
+        <span class="ms-auto small text-muted">(단위: 원)</span>
       </div>
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
