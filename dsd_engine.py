@@ -233,6 +233,12 @@ class DSDDocument:
         """원문 pos 위치에 raw 를 끼워 넣는다 (같은 위치면 순서대로 이어 붙임)."""
         self._edits[(pos, pos)] = self._edits.get((pos, pos), '') + raw
 
+    def delete_span(self, a: int, b: int):
+        """원문 [a, b) 를 지운다 — 그 안의 편집은 버리고, 경계(b)에 끼워 넣은 내용은 남긴다."""
+        for k in [k for k in self._edits if a <= k[0] < b and k[1] <= b]:
+            del self._edits[k]
+        self._edits[(a, b)] = ''
+
     def replace_table(self, dst: Table, src: Table):
         """dst 표 전체를 src 표 XML(편집 반영)로 바꾼다."""
         self._edits[(dst.start, dst.end)] = self.raw_span(src.start, src.end)

@@ -508,6 +508,14 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
 def apply(doc: DSDDocument, results: list[dict], selected=None) -> int:
     """selected: 적용할 결과 순번 집합. None 이면 확인필요(review) 칸을 뺀 전부."""
     n = 0
+    spans = {}                                  # 구분 칸 세로 병합 (ROWSPAN 위치 → 바뀐 값) — 줄 추가·삭제를 누적
+
+    def add_rowspan(it):
+        if it.get('_rowspan'):
+            a, b, delta = it['_rowspan']
+            spans[(a, b)] = spans.get((a, b), int(doc.text[a:b])) + delta
+            doc.replace_span(a, b, str(spans[(a, b)]))
+
     for i, it in enumerate(results):
         if selected is None:
             if it.get('review'):
@@ -516,8 +524,12 @@ def apply(doc: DSDDocument, results: list[dict], selected=None) -> int:
             continue
         if it.get('_insert'):                   # 틀에 없는 재무제표 줄 추가
             doc.insert_at(*it['_insert'])
-            if it.get('_rowspan'):              # 구분 칸 세로 병합 늘리기
-                doc.replace_span(*it['_rowspan'])
+            add_rowspan(it)
+            n += 1
+            continue
+        if it.get('_delete'):                   # 줄 삭제 (그 줄 칸의 편집은 버린다)
+            doc.delete_span(*it['_delete'])
+            add_rowspan(it)
             n += 1
             continue
         if it.get('_span'):                     # 문장 속 숫자 (sentences)

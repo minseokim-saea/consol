@@ -173,10 +173,12 @@ def plan_borrowings(doc: DSDDocument, data: dict, conf: dict, carry: bool = Fals
     rates = dict(rates, bond_abs=rates.get('bond_guar', ''))
     if guar_key == 'bond_guar':
         v['bond_abs'] = 0
-    seen = set()
+    seen, empty = set(), set()                            # empty: 당기·전기가 모두 0 인 세부 줄
     for r, _g, group, lab, key in body:
         name = f'{group} · {lab}'
         old = t.cell_at(r, ci['amt'])
+        src = old if carry else t.cell_at(r, ci['prior'])
+        was = src.text.strip() if src is not None else None
         if carry and old is not None:
             text_item(name, r, ci['prior'], old.text.strip() or '-', '틀의 당기 장부금액 = 전기')
         if key is None:
@@ -191,6 +193,8 @@ def plan_borrowings(doc: DSDDocument, data: dict, conf: dict, carry: bool = Fals
             continue
         out.append(_ppe_item(base, t, r, ci['amt'], heads, name, val, val * unit,
                              '같은 이름의 앞 줄에 합산' if dup else exprs.get(key, '')))
+        if not val and was in ('', '-', '0') and (key in (conf.get('labels') or {}) or key == 'bond_abs'):
+            empty.add(id(r))
         if key in (conf.get('lenders') or {}) and val:
             text_item(name, r, ci['lender'], conf['lenders'][key], '차입처 (dsd_fs_mapping.json)')
         if key in (conf.get('labels') or {}) or key == 'bond_abs':
@@ -203,13 +207,13 @@ def plan_borrowings(doc: DSDDocument, data: dict, conf: dict, carry: bool = Fals
         mine = [x for x in body if x[2] == g]
         det = [x for x in mine if x[4] in (conf.get('labels') or {}) or x[4] == 'bond_abs']
         tpl = next((x for x in reversed(det) if x[1] is None), None)
+        gcell = next((x[1] for x in mine if x[1] is not None), None)
+        span = doc.cell_tag_attr_span(gcell, 'ROWSPAN') if gcell is not None else None
+        if span is not None:
+            out += _delete_rows(doc, t, base, mine, empty, gcell, span, rows_idx)
         if not miss:
             continue
-        gcell = next((x[1] for x in mine if x[1] is not None), None)
-        head_xml = doc.text[:gcell.inner_start] if gcell is not None else ''
-        a0 = head_xml.rfind('<T')
-        m = re.search(r'ROWSPAN="(\d+)"', head_xml[a0:]) if a0 >= 0 else None
-        if tpl is None or m is None:
+        if tpl is None or span is None:
             out += [dict(err('틀에 줄이 없어 추가하지 못함 — 직접 입력'), row=f"{g} · {conf['labels'][k]}",
                          new=fmt_amount(v[k], 0)) for k in miss]
             continue
@@ -229,5 +233,33 @@ def plan_borrowings(doc: DSDDocument, data: dict, conf: dict, carry: bool = Fals
                         new=', '.join(fmt_amount(v[k], 0) for k in miss), raw=sum(A.get(k, 0) for k in miss),
                         status='changed', expr=', '.join(exprs.get(k, '') for k in miss), dsd_table=t.index,
                         message='틀 DSD 에 없는 줄 — 추가합니다 (전기 칸은 - : 전기 재분류가 있으면 직접 입력)',
-                        _insert=(b, xml), _rowspan=(a0 + m.start(1), a0 + m.end(1), str(int(m.group(1)) + len(miss)))))
+                        _insert=(b, xml), _rowspan=(*span, len(miss))))
+    return out
+
+
+def _delete_rows(doc, t, base, mine, empty, gcell, span, rows_idx) -> list[dict]:
+    """당기·전기가 모두 '-' 인 줄을 지우고 구분 칸의 세로 병합을 줄인다.
+    구분 칸이 있는 첫 줄은 구분 칸을 남기고 다음 남는 줄의 칸을 이어 붙인다."""
+    dead = [x for x in mine if id(x[0]) in empty]
+    lead = []
+    for x in mine:
+        if id(x[0]) not in empty:
+            break
+        lead.append(x)
+    if len(lead) == len(mine):
+        return []
+
+    def item(rows, a, b):
+        return dict(base, row=f"{rows[0][2]} · {', '.join(x[3] for x in rows)}", col='줄 삭제', old='-', new='(줄 삭제)',
+                    raw=None, status='changed', expr="당기·전기 모두 '-'", dsd_table=t.index,
+                    message="당기와 전기가 모두 '-' 라 줄을 지웁니다", _delete=(a, b), _rowspan=(*span, -len(rows)))
+
+    out = []
+    if lead:
+        a = doc.text.index('>', gcell.inner_end) + 1                  # 구분 칸 </TD> 다음
+        nxt = t.row_spans[rows_idx[id(mine[len(lead)][0])]][0]
+        out.append(item(lead, a, nxt + re.search(r'<T[DEHU][ >]', doc.text[nxt:]).start()))
+    for x in dead[len(lead):]:
+        i = rows_idx[id(x[0])]
+        out.append(item([x], t.row_spans[i - 1][1], t.row_spans[i][1]))
     return out
