@@ -250,8 +250,8 @@ def plan_goodwill(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
     report['GOODWILL'] = {'rows': [{name, amount(원)}], 'errors': [...]}
 
       내역 표       : 당기말 = 명세 금액 (전기말은 이월이 채운다)
-      변동내역 (당기): 기말 = 명세 금액. 틀이 작년 DSD(report['_carry'])면 기초 = 틀의 기말(작년 기말),
-                      증가·상각·손상·기타는 회사별 자료가 없어 빈칸 (작년 숫자가 남지 않게).
+      변동내역 (당기): 기초 = 틀의 기말(작년 기말)만 채우고 나머지(증가~기말)는 빈칸 — 회사가 직접 쓴다.
+                      틀이 작년 DSD(report['_carry'])일 때만. 같은 해 틀이면 이 표는 건드리지 않는다.
     명세에 없는 회사 줄은 '-', 틀에 없는 회사는 합계 위에 줄을 추가한다. 합계 = 명세 합계를 반올림한 값이고,
     단수차이는 금액이 있는 마지막 회사에 넣어 세로 합을 맞춘다.
     conf: names({명세 이름: DSD 이름}), total, tables[{id, name, anchor, caption, close, open, sheet}]"""
@@ -269,6 +269,8 @@ def plan_goodwill(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
         return out or [dict(base0, table_id='9.3', table_name='영업권', row='', col='', old='', new='',
                             status='error', expr='', message='영업권 명세에 금액이 없어 채우지 않음')]
     for tc in conf.get('tables') or []:
+        if tc.get('open') and not report.get('_carry'):
+            continue
         base = dict(base0, table_id=tc.get('id', ''), table_name=tc.get('name', ''))
         t = doc.find_table(tc['anchor'], 1, tc.get('caption', ''))
         heads = {c: h for c, h in t.col_headers().items() if c != 0} if t is not None else {}
@@ -305,21 +307,20 @@ def plan_goodwill(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
         def expr_of(k):
             return '영업권 명세' + (f' (단수차이 {fmt_amount(diff, 0)} 포함)' if diff and k == plug else '')
 
-        carry = oci is not None and report.get('_carry')
-
         def put(r, lab, val, raw, expr):
-            if carry:
-                for ci in heads:
-                    cell = t.cell_at(r, ci)
-                    if ci == cci or cell is None:
-                        continue
-                    old_close = t.cell_at(r, cci)
-                    new = (old_close.text.strip() if old_close is not None else '') or '-' if ci == oci else ''
-                    out.append(dict(base, row=lab, col=heads[ci], old=cell.text, new=new, sheet='',
-                                    expr='틀의 기말 = 전기말' if ci == oci else '빈칸 — 직접 입력',
-                                    dsd_table=t.index, _cell=cell, _text=True,
-                                    status='ok' if cell.text.strip() == new else 'changed'))
-            out.append(_ppe_item(base, t, r, cci, heads, lab, val, raw, expr))
+            if oci is None:
+                out.append(_ppe_item(base, t, r, cci, heads, lab, val, raw, expr))
+                return
+            close = t.cell_at(r, cci)
+            for ci in heads:
+                cell = t.cell_at(r, ci)
+                if cell is None:
+                    continue
+                new = ((close.text.strip() if close is not None else '') or '-') if ci == oci else ''
+                out.append(dict(base, row=lab, col=heads[ci], old=cell.text, new=new, sheet='',
+                                expr='틀의 기말 = 전기말' if ci == oci else '빈칸 — 직접 입력',
+                                dsd_table=t.index, _cell=cell, _text=True,
+                                status='ok' if cell.text.strip() == new else 'changed'))
 
         for lab, r in rows:
             k = _lab_key(lab)
@@ -330,17 +331,17 @@ def plan_goodwill(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
         sep = doc.text[b:t.row_spans[ri + 1][0]]
         for nm in new_names:
             k = _lab_key(nm)
-            content = {0: html_escape(nm), cci: fmt_amount(vals[k], 0)}
-            blank = '' if oci is not None else '-'
-            if oci is not None:
-                content[oci] = '-'
+            shown_col, shown_val = (cci, fmt_amount(vals[k], 0)) if oci is None else (oci, '-')
+            content = {0: html_escape(nm), shown_col: shown_val}
+            blank = '-' if oci is None else ''
             it = iter([c.col for c in t.rows[ri]])
             new_row = re.sub(r'(<T[DE][^>]*>)(.*?)(</T[DE]>)',
                              lambda m: m.group(1) + content.get(next(it), blank) + m.group(3),
                              doc.raw_span(a, b), flags=re.S)
             new_row = re.sub(r'ACODE="[^"]*"', 'ACODE=""', new_row)
-            out.append(dict(base, row=nm, col='줄 추가', old='', new=fmt_amount(vals[k], 0), raw=raws[k],
-                            status='changed', expr=expr_of(k), dsd_table=t.index,
+            out.append(dict(base, row=nm, col='줄 추가', old='', new=shown_val,
+                            raw=raws[k] if oci is None else None, status='changed',
+                            expr=expr_of(k) if oci is None else '기초 -, 나머지 빈칸', dsd_table=t.index,
                             message='틀 DSD 에 없는 회사 — 합계 위에 줄을 추가합니다',
                             _insert=(pos, new_row + sep)))
         put(total_row, '합계', total, sum(amounts.values()), '영업권 명세 합계')
