@@ -9942,7 +9942,7 @@ def _dsd_prepare(doc, period, notes_path, fs_rows, do_roll):
     mapping['_carry'] = bool(tyear) and tyear < int(period[:4])
     results = dsd_builder.plan(doc, dsd_builder.NoteSheets(notes_path), mapping)
     if fs_rows:
-        results += dsd_fs.plan_fs(doc, fs_rows)
+        results += dsd_fs.plan_fs(doc, dict(fs_rows, _carry=mapping['_carry']))
     period_info['n_main'] = len(results)
     # 이월로 행 구조가 바뀔 수 있어, 편집을 반영해 다시 읽은 문서에서 칸을 찾는다
     results += _dsd_blank_plan(DSDDocument.derived(doc), fs_rows, roll)
@@ -10042,6 +10042,12 @@ def dsd_report_preview():
                 for fk, ak in (('PPEROLL', 'f1_ppe'), ('INTROLL', 'f2_intangible')):
                     fs_rows[fk] = {r['key']: r.get('values') or {}
                                    for r in ((all_aggs.get(ak) or {}).get('net_table') or {}).get('rows') or []}
+                # 주석 9.3 영업권 — 주석합산 F2 영업권 명세 '수기조정 후'
+                gw = all_aggs.get('f2_goodwill') or {}
+                fs_rows['GOODWILL'] = {
+                    'rows': [{'name': r['name'], 'amount': r['amount']} for r in gw.get('rows') or []],
+                    'errors': (gw.get('errors') or []) + ([] if abs(gw.get('diff') or 0) < 1 else [
+                        f"명세 합계가 연결정산표 영업권과 {gw['diff']:,.0f}원 다릅니다."])}
                 fs_path.write_text(json.dumps(fs_rows, ensure_ascii=False, default=str),
                                    encoding='utf-8')
         roll, pinfo, results = _dsd_prepare(doc, period, notes_path, fs_rows,

@@ -185,6 +185,8 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
         conf = mapping.get(key)
         if conf and report.get(conf.get('report', 'DEP84')):
             out += plan_dep_by_account(doc, report, conf)
+    if mapping.get('goodwill') and report.get('GOODWILL') is not None:      # 9.3 영업권
+        out += plan_goodwill(doc, report, mapping['goodwill'])
     return out
 
 
@@ -240,6 +242,108 @@ def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict
         v, raw, expr = vals[key]
         out.append(_ppe_item(dict(base, sheet='손익계산서' if key == 'sga' else base['sheet']),
                              t, r, ci, t.col_headers(), lab, v, raw, expr))
+    return out
+
+
+def plan_goodwill(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
+    """주석 9.3 영업권 — 주석합산 F2 영업권 명세의 '수기조정 후' 금액.
+    report['GOODWILL'] = {'rows': [{name, amount(원)}], 'errors': [...]}
+
+      내역 표       : 당기말 = 명세 금액 (전기말은 이월이 채운다)
+      변동내역 (당기): 기말 = 명세 금액. 틀이 작년 DSD(report['_carry'])면 기초 = 틀의 기말(작년 기말),
+                      증가·상각·손상·기타는 회사별 자료가 없어 빈칸 (작년 숫자가 남지 않게).
+    명세에 없는 회사 줄은 '-', 틀에 없는 회사는 합계 위에 줄을 추가한다. 합계 = 명세 합계를 반올림한 값이고,
+    단수차이는 금액이 있는 마지막 회사에 넣어 세로 합을 맞춘다.
+    conf: names({명세 이름: DSD 이름}), total, tables[{id, name, anchor, caption, close, open, sheet}]"""
+    gw = report.get('GOODWILL') or {}
+    base0 = {'sheet': '주석합산 F2 영업권 명세 (수기조정 후)', 'review': False, 'raw': None, 'message': ''}
+    names = conf.get('names') or {}
+    total_key = _lab_key(conf.get('total', '합계'))
+    amounts = {}                                         # DSD 이름 → 원
+    for r in gw.get('rows') or []:
+        nm = names.get(r['name'], r['name'])
+        amounts[nm] = amounts.get(nm, 0.0) + float(r.get('amount') or 0)
+    out = [dict(base0, table_id='9.3', table_name='영업권', row='', col='', old='', new='', status='error',
+                expr='', message=f'영업권 명세 확인 필요: {e}') for e in gw.get('errors') or []]
+    if not any(amounts.values()):
+        return out or [dict(base0, table_id='9.3', table_name='영업권', row='', col='', old='', new='',
+                            status='error', expr='', message='영업권 명세에 금액이 없어 채우지 않음')]
+    for tc in conf.get('tables') or []:
+        base = dict(base0, table_id=tc.get('id', ''), table_name=tc.get('name', ''))
+        t = doc.find_table(tc['anchor'], 1, tc.get('caption', ''))
+        heads = {c: h for c, h in t.col_headers().items() if c != 0} if t is not None else {}
+        by_head = {_lab_key(h): c for c, h in heads.items()}
+        cci, oci = by_head.get(_lab_key(tc['close'])), by_head.get(_lab_key(tc.get('open')))
+        rows, total_row = [], None
+        for r in (t.body_rows() if t is not None else []):
+            lab = next((c.text.strip() for c in r if c.col == 0), '')
+            if _lab_key(lab) == total_key:
+                total_row = r
+                break
+            if lab:
+                rows.append((lab, r))
+        if cci is None or total_row is None or not rows or (tc.get('open') and oci is None):
+            out.append(dict(base, row='', col=tc['close'], old='', new='', status='error', expr='',
+                            message='DSD 에서 표(당기말·합계 칸)를 찾지 못함'))
+            continue
+        unit = _unit_of(t)
+
+        def rnd(x):
+            return int(abs(x) / unit + 0.5) * (1 if x >= 0 else -1)
+
+        vals = {_lab_key(k): rnd(v) for k, v in amounts.items()}
+        raws = {_lab_key(k): v for k, v in amounts.items()}
+        in_tpl = {_lab_key(lab) for lab, _r in rows}
+        new_names = [k for k in amounts if vals[_lab_key(k)] and _lab_key(k) not in in_tpl]
+        total = rnd(sum(amounts.values()))
+        diff = total - sum(vals.values())
+        shown = [_lab_key(lab) for lab, _r in rows] + [_lab_key(k) for k in new_names]
+        plug = next((k for k in reversed(shown) if vals.get(k)), None)
+        if diff and plug:
+            vals[plug] += diff
+
+        def expr_of(k):
+            return '영업권 명세' + (f' (단수차이 {fmt_amount(diff, 0)} 포함)' if diff and k == plug else '')
+
+        carry = oci is not None and report.get('_carry')
+
+        def put(r, lab, val, raw, expr):
+            if carry:
+                for ci in heads:
+                    cell = t.cell_at(r, ci)
+                    if ci == cci or cell is None:
+                        continue
+                    old_close = t.cell_at(r, cci)
+                    new = (old_close.text.strip() if old_close is not None else '') or '-' if ci == oci else ''
+                    out.append(dict(base, row=lab, col=heads[ci], old=cell.text, new=new, sheet='',
+                                    expr='틀의 기말 = 전기말' if ci == oci else '빈칸 — 직접 입력',
+                                    dsd_table=t.index, _cell=cell, _text=True,
+                                    status='ok' if cell.text.strip() == new else 'changed'))
+            out.append(_ppe_item(base, t, r, cci, heads, lab, val, raw, expr))
+
+        for lab, r in rows:
+            k = _lab_key(lab)
+            put(r, lab, vals.get(k, 0), raws.get(k, 0.0), expr_of(k) if k in vals else '영업권 명세에 없음 → -')
+        ri = t.rows.index(rows[-1][1])
+        a, b = t.row_spans[ri]
+        pos = t.row_spans[t.rows.index(total_row)][0]
+        sep = doc.text[b:t.row_spans[ri + 1][0]]
+        for nm in new_names:
+            k = _lab_key(nm)
+            content = {0: html_escape(nm), cci: fmt_amount(vals[k], 0)}
+            blank = '' if oci is not None else '-'
+            if oci is not None:
+                content[oci] = '-'
+            it = iter([c.col for c in t.rows[ri]])
+            new_row = re.sub(r'(<T[DE][^>]*>)(.*?)(</T[DE]>)',
+                             lambda m: m.group(1) + content.get(next(it), blank) + m.group(3),
+                             doc.raw_span(a, b), flags=re.S)
+            new_row = re.sub(r'ACODE="[^"]*"', 'ACODE=""', new_row)
+            out.append(dict(base, row=nm, col='줄 추가', old='', new=fmt_amount(vals[k], 0), raw=raws[k],
+                            status='changed', expr=expr_of(k), dsd_table=t.index,
+                            message='틀 DSD 에 없는 회사 — 합계 위에 줄을 추가합니다',
+                            _insert=(pos, new_row + sep)))
+        put(total_row, '합계', total, sum(amounts.values()), '영업권 명세 합계')
     return out
 
 
