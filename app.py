@@ -61,6 +61,7 @@ from note_aggregate import (
     extract_a6_derivatives, build_a6_derivatives_excel,
     extract_a7_equity_method, build_a7_equity_method_excel,
     extract_f1_ppe, build_f1_ppe_excel, F1_SECTIONS, F1_COLS, F1_VAR_KEYS, f1_net_table, F1_NET_ADJ_KEYS, F1_NET_CATS, F2_SECTIONS, F2_NET_CATS,
+    extract_oracle_tb_code, build_f2_goodwill_excel,
     build_all_in_one_excel,
     extract_l2_verification,
     extract_l2_long_term_borrowings, build_l2_long_term_borrowings_excel,
@@ -5639,6 +5640,110 @@ def admin_note_aggregate_f2_intangible():
     return _fx_aggregate_route('f2')
 
 
+# ── F2 2. 영업권 명세
+GOODWILL_CODE = '1230506'
+GOODWILL_ORACLE_CODE = '12090101'                # 세아상역 OracleTB 영업권(GOODWILL)
+GOODWILL_JOURNAL_NAMES = {                       # 상역 연결조정분개 회사코드 → 명세 표기
+    'KTP': '태림페이퍼', 'PYW': 'PT.YOUNG WON INDONESIA', 'TGQ': 'Tegra, LLC'}
+GOODWILL_ORDER = ['태림페이퍼', '세아상역(*)', 'PT.YOUNG WON INDONESIA', 'CENTEXSA.S.A.', '쌍용건설㈜',
+                  'S2A', 'Tegra, LLC', '율촌화학 판지사업부']
+
+
+def _goodwill_journal_lines(group_id, period):
+    """그룹 연결조정분개(조정·내부거래)의 영업권 → {회사코드: 차변 − 대변}. 대변 회사가 비면 차변 회사로 본다."""
+    from consol_schema import get_journal as _gj
+    rec = _gj(group_id, period) or {}
+    out = {}
+    for e in (rec.get('adjustment_entries') or []) + (rec.get('intercompany_entries') or []):
+        dco, cco = (str(e.get(k) or '').strip() for k in ('debit_company', 'credit_company'))
+        for side, sign, co in (('debit', 1, dco or cco), ('credit', -1, cco or dco)):
+            amt = float(e.get(f'{side}_amt') or 0)
+            if str(e.get(f'{side}_code') or '').strip() == GOODWILL_CODE and amt:
+                out[co] = out.get(co, 0.0) + sign * amt
+    return out
+
+
+def _goodwill_detail(year):
+    """영업권 명세 — 출처별 금액을 표기 이름으로 모은다 (원).
+      상역 연결조정분개(회사별) / 세아상역(개별) 패키지 = S2A(OracleTB 합병·합산분개) + 세아상역(*) /
+      CENTEXSA·Tegra 패키지 / 태림 연결정산표 = 율촌화학 판지사업부 / 글로벌세아 연결조정분개 = 쌍용건설㈜.
+    합계는 글로벌세아 연결정산표 영업권과 대조한다. 못 구한 출처는 0 으로 두지 않고 errors 에 적는다."""
+    lines, errors = {}, []
+
+    def add(name, amount, source):
+        if amount:
+            lines.setdefault(name, []).append({'source': source, 'amount': amount})
+
+    groups = {(g.get('name') or '').strip(): g for g in consol_list_groups()}
+
+    def goodwill_row(gname):
+        g = groups.get(gname)
+        if not g:
+            errors.append(f"'{gname}' 연결그룹을 찾을 수 없습니다.")
+            return None
+        try:
+            ctx = _compute_group_internal(g['id'], year)
+            if not (ctx.get('files') or []):
+                raise RuntimeError('연결 자료가 없습니다.')
+            return next((r for r in ctx['result']['rows'] if str(r.get('code') or '').strip() == GOODWILL_CODE), {})
+        except Exception as e:  # noqa: BLE001
+            errors.append(f'{gname} 연결정산표: {e}')
+            return None
+
+    sae, tl, top = (goodwill_row(n) for n in ('상역', '태림', MGMT_GROUP_NAME))
+    if '상역' in groups:
+        for co, amt in _goodwill_journal_lines(groups['상역']['id'], year).items():
+            add(GOODWILL_JOURNAL_NAMES.get(co) or co or '(회사 미지정)', amt, f"상역 연결조정분개 {co or '(회사코드 없음)'}")
+            if not co:
+                errors.append('상역 연결조정분개에 회사코드가 없는 영업권이 있어 회사별로 나누지 못했습니다.')
+    if MGMT_GROUP_NAME in groups:
+        for co, amt in _goodwill_journal_lines(groups[MGMT_GROUP_NAME]['id'], year).items():
+            add('쌍용건설㈜', amt, f'{MGMT_GROUP_NAME} 연결조정분개 {co}'.strip())
+    if tl is not None:
+        add('율촌화학 판지사업부', float(tl.get('final') or 0), '태림 연결정산표 최종')
+    if sae is not None:
+        pk = {_norm_co(k): float(v or 0) for k, v in (sae.get('companies') or {}).items()}
+        for name in ('CENTEXSA.S.A.', 'Tegra, LLC'):
+            if _norm_co(name) in pk:
+                add(name, pk[_norm_co(name)], f'{name} 패키지')
+            else:
+                errors.append(f'{name} 패키지를 찾을 수 없습니다.')
+        own = '세아상역(개별)'
+        f = next((f for f in _collect_files_for_year(year) if _norm_co(f.get('company')) == _norm_co(own)), None)
+        if f is None or _norm_co(own) not in pk:
+            errors.append(f'{own} 패키지를 찾을 수 없습니다.')
+        else:
+            tb = extract_oracle_tb_code(f.get('path'), GOODWILL_ORACLE_CODE)
+            total = pk[_norm_co(own)]
+            if tb['error'] or not tb['sheet_found']:
+                errors.append(f"{own} OracleTB 시트를 읽지 못해 S2A 를 나누지 못했습니다. {tb['error'] or ''}".strip())
+                add('세아상역(*)', total, f'{own} 패키지 (S2A 포함)')
+            else:
+                rows = ', '.join(f"{x['row']}행" for x in tb['lines'] if x['kind'] == 'entries')
+                add('S2A', tb['entries'], f'{own} OracleTB {GOODWILL_ORACLE_CODE} 합병·합산분개 ({rows})')
+                add('세아상역(*)', total - tb['entries'], f'{own} 패키지 영업권 {total:,.0f} − S2A')
+    order = {n: i for i, n in enumerate(GOODWILL_ORDER)}
+    rows = [{'name': n, 'amount': sum(x['amount'] for x in src), 'sources': src}
+            for n, src in sorted(lines.items(), key=lambda kv: (order.get(kv[0], 99), kv[0]))]
+    total = sum(r['amount'] for r in rows)
+    consol = float(top.get('final') or 0) if top is not None else None
+    return {'year': year, 'rows': rows, 'total': total, 'consol_total': consol,
+            'diff': None if consol is None else total - consol, 'errors': errors, 'scanned': len(rows),
+            'notes': ['(*) 세아상역(개별) 패키지 영업권에서 S2A 를 뺀 금액']}
+
+
+@app.route('/admin/note-aggregate/f2-goodwill')
+@require_permission('note.aggregate')
+def admin_note_aggregate_f2_goodwill():
+    """F2 2. 영업권 명세 JSON."""
+    year = (request.args.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    agg = _goodwill_detail(year)
+    _attach_l4_excel(agg, year, build_f2_goodwill_excel, 'F2_영업권명세', 'F2-2')
+    return jsonify(agg)
+
+
 def _fx_aggregate_route(kind):
     cfg = FX_KINDS[kind]
     year = (request.args.get('year') or '').strip()
@@ -7833,6 +7938,7 @@ _NOTE_AGGREGATE_SECTIONS = [
     ('a7_equity_method',         'a7-equity-method'),
     ('f1_ppe',                   'f1-ppe'),
     ('f2_intangible',            'f2-intangible'),
+    ('f2_goodwill',              'f2-goodwill'),
 ]
 
 

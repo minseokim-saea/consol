@@ -1446,6 +1446,69 @@ def build_f1_ppe_excel(agg_data, output_path):
     return output_path
 
 
+def extract_oracle_tb_code(file_path, code, sheet_name='OracleTB', max_row_scan=5000):
+    """패키지 OracleTB 시트의 보고 장부(H~M열)에서 계정 code 줄을 읽는다.
+    본 TB 줄은 기초·차변·대변이 있고, 아래쪽 합병·합산분개 줄은 잔액(Balance)만 있다.
+    반환: {'sheet_found', 'error', 'main': 본 TB 잔액 합, 'entries': 분개 줄 합, 'lines': [{row, kind, balance, memo}]}"""
+    rows, err = _load_sheet_rows(file_path, sheet_name, max_row_scan, max_col=14)
+    out = {'sheet_found': rows is not None, 'error': err, 'main': 0.0, 'entries': 0.0, 'lines': []}
+    for r in sorted(rows or {}):
+        v = rows[r]
+        if str(v.get(8) if v.get(8) is not None else '').split('.')[0].strip() != str(code):
+            continue
+        try:
+            bal = float(str(v.get(13) or 0).replace(',', ''))
+        except ValueError:
+            continue
+        kind = 'entries' if all(v.get(c) in (None, '') for c in (10, 11, 12)) else 'main'
+        out[kind] += bal
+        out['lines'].append({'row': r, 'kind': kind, 'balance': bal, 'memo': str(v.get(7) or '').strip()})
+    return out
+
+
+def build_f2_goodwill_excel(agg_data, output_path):
+    """F2 2. 영업권 명세 엑셀 — '영업권 명세' + '출처별' 시트."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '영업권 명세'
+    ws.cell(1, 1, f"F2 2. 영업권 명세 ({agg_data.get('year')}, 원)").font = _XL_TITLE
+
+    def head(w, r, heads):
+        for j, h in enumerate(heads, 1):
+            c = w.cell(r, j, h)
+            c.font = _XL_HDR_FONT; c.fill = _XL_HDR_FILL
+            c.alignment = Alignment(horizontal='center', vertical='center')
+
+    head(ws, 3, ['구분', '당기말'])
+    r = 4
+    tail = [('합계', agg_data.get('total')), ('연결정산표 영업권', agg_data.get('consol_total')), ('차이', agg_data.get('diff'))]
+    for name, v in [(x['name'], x['amount']) for x in agg_data.get('rows') or []] + tail:
+        ws.cell(r, 1, name).font = _XL_DATA
+        c = ws.cell(r, 2, v)
+        c.number_format = _XL_NUM_FMT
+        c.font = _XL_TOTAL_FONT if name == '합계' else _XL_DATA
+        r += 1
+    for n in (agg_data.get('notes') or []) + [f"확인 필요: {e}" for e in agg_data.get('errors') or []]:
+        ws.cell(r, 1, n).font = _XL_DATA
+        r += 1
+    ws.column_dimensions['A'].width = 34
+    ws.column_dimensions['B'].width = 22
+    ws2 = wb.create_sheet('출처별')
+    head(ws2, 1, ['구분', '출처', '금액'])
+    r = 2
+    for x in agg_data.get('rows') or []:
+        for src in x.get('sources') or []:
+            ws2.cell(r, 1, x['name']).font = _XL_DATA
+            ws2.cell(r, 2, src['source']).font = _XL_DATA
+            c = ws2.cell(r, 3, src['amount'])
+            c.number_format = _XL_NUM_FMT; c.font = _XL_DATA
+            r += 1
+    for col, w in zip('ABC', (34, 70, 22)):
+        ws2.column_dimensions[col].width = w
+    wb.save(output_path)
+    return output_path
+
+
 def _load_sheet_rows(file_path, sheet_name, max_row_scan=200, max_col=10):
     """임의 시트 행 데이터 로드 (zipfile/xml stream).
 
@@ -7137,6 +7200,19 @@ def build_all_in_one_excel(year, all_aggs, output_path):
                 col_defs, [dict(nr['values'], label=nr['label']) for nr in net['rows']])
             sections_meta.append((sheet, f'{_fname} 순액 변동', '기말 순액 KRW',
                                   next((nr['values'].get('total') or 0 for nr in net['rows'] if nr['key'] == 'ending'), 0)))
+
+    # ─── F2 2. 영업권 명세 ─────────────────────────────────────
+    agg = all_aggs.get('f2_goodwill') or {}
+    if agg:
+        sheet = 'F2_2_영업권명세'
+        _aio_write_section(wb, sheet, 'F2 2. 영업권 명세',
+            [('결산기간', agg.get('year'), 'text'),
+             ('전체 KRW 합계', agg.get('total') or 0, 'num'),
+             ('연결정산표 영업권', agg.get('consol_total'), 'num'),
+             ('차이', agg.get('diff'), 'num')],
+            [('구분', 34, 'name', 'text'), ('당기말(KRW)', 22, 'amount', 'num'), ('출처', 80, 'source_text', 'text')],
+            [dict(x, source_text=' / '.join(y['source'] for y in x.get('sources') or [])) for x in agg.get('rows') or []])
+        sections_meta.append((sheet, '영업권 명세', 'KRW', agg.get('total') or 0))
 
     # ─── TX 시트 — 법인세 합산 (1 / 3 / 3-1 / 4 / 5 / 5-1) ─────
     def _add_tx_pivot_sheet(key, sheet_name, title, item_keys, item_lbls,

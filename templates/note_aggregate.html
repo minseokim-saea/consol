@@ -228,7 +228,7 @@
         <li class="nav-item">
           <button class="nav-link" data-sheet="F2" type="button"
                   onclick="selectSheet('F2')">
-            F2 무형자산<span class="badge">1</span>
+            F2 무형자산<span class="badge">2</span>
           </button>
         </li>
         <li class="nav-section">법인세</li>
@@ -685,6 +685,15 @@
                 <div class="agg-desc">연결정산표 회사 패키지 CF4-1 시트 — 1. 장부가액 변동을 계정별로 합산 (기초=전기말 Spot / 변동=Avg / 기말=당기말 Spot, 환율변동효과 별도) · 연결조정 · 순액 변동표.</div>
               </div>
             </button>
+            <button type="button" class="agg-item" id="aggF2GW"
+                    onclick="selectAgg('f2-goodwill')">
+              <span class="agg-key">2</span>
+              <i class="bi bi-gem agg-icon"></i>
+              <div class="flex-grow-1">
+                <div class="agg-title">영업권 명세</div>
+                <div class="agg-desc">회사별 영업권(1230506) 당기말 — 상역·글로벌세아 연결조정분개, 세아상역(S2A 분리)·CENTEXSA·Tegra 패키지, 태림 연결정산표에서 모아 연결정산표 영업권과 대조.</div>
+              </div>
+            </button>
           </div>
         </div>
 
@@ -854,6 +863,7 @@ const AGG_ITEM_ID = {
   'a7-equity-method':        'aggA7EM',
   'f1-ppe':                  'aggF1PPE',
   'f2-intangible':           'aggF2INT',
+  'f2-goodwill':             'aggF2GW',
   'tx-deferred-tax-changes': 'aggTXDTC',
   'tx-income-tax-breakdown': 'aggTXBR',
   'tx-equity-deferred-tax':  'aggTXEQ',
@@ -951,6 +961,7 @@ async function runAgg() {
     else if (selected === 'a6-derivatives') renderA6Derivatives(data);
     else if (selected === 'a7-equity-method') renderA7EquityMethod(data);
     else if (selected === 'f1-ppe' || selected === 'f2-intangible') renderF1Ppe(data);
+    else if (selected === 'f2-goodwill') renderF2Goodwill(data);
     else if (selected === 'tx-deferred-tax-changes') renderTXDeferredChanges(data);
     else if (selected === 'tx-income-tax-breakdown') renderTXIncomeBreakdown(data);
     else if (selected === 'tx-equity-deferred-tax') renderTXEquityDeferred(data);
@@ -1870,6 +1881,46 @@ async function saveF1ManualAdj(sec) {
     selectAgg(FX_API);
     runAgg();
   } catch (e) { alert('저장 실패: ' + e); }
+}
+
+// F2 2. 영업권 명세 — 회사별 금액과 출처, 연결정산표 대조
+function renderF2Goodwill(data) {
+  const errs = data.errors || [];
+  const ok = data.diff !== null && Math.abs(data.diff) < 1;
+  const neg = v => v === null || v === undefined ? '—' : v < 0 ? `(${fmtNum(-v, 0)})` : fmtNum(v, 0);
+  document.getElementById('resultArea').innerHTML = `
+    <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
+      <span>영업권 합계 <strong class="text-warning">${neg(data.total)}</strong></span>
+      <span>연결정산표 <strong>${neg(data.consol_total)}</strong></span>
+      <span>차이 <strong>${neg(data.diff)}</strong></span>
+      <span class="ms-auto d-flex align-items-center gap-2">
+        <span class="text-muted small">결산기간: ${escHtml(data.year)}</span>
+        ${data.download_url ? `<a class="btn btn-sm btn-success ms-2" href="${escHtml(data.download_url)}"><i class="bi bi-file-earmark-excel me-1"></i>엑셀 다운로드</a>` : ''}
+      </span>
+    </div>
+    ${errs.length ? `<div class="errors-block"><strong><i class="bi bi-exclamation-triangle me-1"></i>확인 필요</strong>
+      <ul class="mb-0 mt-1 small">${errs.map(e => `<li>${escHtml(e)}</li>`).join('')}</ul></div>` : ''}
+    <div class="category-block">
+      <div class="category-head">
+        <span class="category-key">2</span><span class="category-name">영업권 명세</span>
+        <span class="ms-auto small text-muted">(단위: 원)</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr><th>구분</th><th class="num">당기말</th><th>출처</th></tr></thead>
+          <tbody>
+            ${(data.rows || []).map(r => `<tr>
+              <td class="text-nowrap">${escHtml(r.name)}</td><td class="num num-krw">${neg(r.amount)}</td>
+              <td class="small text-muted">${r.sources.map(x => escHtml(x.source) + (r.sources.length > 1 ? ' : ' + neg(x.amount) : '')).join('<br>')}</td>
+            </tr>`).join('')}
+            <tr class="table-light"><td><strong>합계</strong></td><td class="num num-krw"><strong>${neg(data.total)}</strong></td><td></td></tr>
+            <tr><td>연결정산표 영업권</td><td class="num">${neg(data.consol_total)}</td><td class="small text-muted">글로벌세아 연결정산표 1230506 최종</td></tr>
+            <tr><td>차이</td><td class="num ${ok ? '' : 'text-danger'}">${neg(data.diff)}</td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="small text-muted px-3 py-2">${(data.notes || []).map(escHtml).join('<br>')}</div>
+    </div>`;
 }
 
 // F1 유형자산(CF4) · F2 무형자산(CF4-1) 공용 — data.api 로 저장 주소를 고른다
