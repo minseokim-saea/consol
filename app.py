@@ -5648,7 +5648,8 @@ GOODWILL_ADJ_KEY = 'f2_goodwill_adj'             # 수기조정 {기간: {표기
 GOODWILL_JOURNAL_NAMES = {                       # 상역 연결조정분개 회사코드 → 명세 표기
     'KTP': '태림페이퍼', 'PYW': 'PT.YOUNG WON INDONESIA', 'TGQ': 'Tegra, LLC'}
 GOODWILL_ORDER = ['태림페이퍼', '세아상역(*)', 'PT.YOUNG WON INDONESIA', 'CENTEXSA.S.A.', '쌍용건설㈜',
-                  'S2A', 'Tegra, LLC', '율촌화학 판지사업부']
+                  'S2A', 'Tegra, LLC', '율촌화학 판지사업부',
+                  'Swisstex']                    # 출처 없음 — Tegra, LLC 에서 수기조정으로 나눠 넣는 줄
 
 
 def _goodwill_journal_lines(group_id, period):
