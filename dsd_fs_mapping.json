@@ -18,20 +18,6 @@
     }
   },
   "notes": [
-    {"id": "10.1", "name": "차입금 내역", "anchor": "보고기간종료일 현재 차입금의 내역",
-     "cells": [
-      {"row": "무역금융", "col": "당기/장부금액", "sys": "BS:무역금융"},
-      {"row": "USANCE차입금", "col": "당기/장부금액", "sys": "BS:USANCE차입금"},
-      {"row": "일반차입금", "nth": 1, "col": "당기/장부금액", "sys": "BS:일반대차입금"},
-      {"row": "원재료차입금", "col": "당기/장부금액", "sys": "BS:원재료차입금"},
-      {"row": "합계", "nth": 1, "col": "당기/장부금액", "sys": ["BS:무역금융", "BS:USANCE차입금", "BS:일반대차입금", "BS:원재료차입금"]},
-      {"row": "소계", "nth": 1, "col": "당기/장부금액", "sys": ["BS:사채#1", "BS:사채#2"]},
-      {"row": "차감:유동성대체", "nth": 1, "col": "당기/장부금액", "sys": "-BS:사채#1"},
-      {"row": "합계", "nth": 2, "col": "당기/장부금액", "sys": "BS:사채#2"},
-      {"row": "소계", "nth": 2, "col": "당기/장부금액", "sys": ["BS:장기차입금", "BS:유동성장기차입금"]},
-      {"row": "차감:유동성대체", "nth": 2, "col": "당기/장부금액", "sys": "-BS:유동성장기차입금"},
-      {"row": "합계", "nth": 3, "col": "당기/장부금액", "sys": "BS:장기차입금"}
-     ]},
     {"id": "11.1", "name": "퇴직급여부채 구성", "anchor": "보고기간종료일 현재 퇴직급여부채의 구성내역",
      "cells": [
       {"row": "퇴직급여충당부채", "col": "당기", "sys": "BS:퇴직급여충당금"},
@@ -137,6 +123,35 @@
       {"id": "9.3", "name": "영업권 변동내역", "anchor": "당기 및 전기의 영업권 변동내역", "caption": "(당기)",
        "open": "기초", "close": "기말"}
     ]
+  },
+  "borrowings": {
+    "id": "10.1", "name": "차입금 내역", "anchor": "보고기간종료일 현재 차입금의 내역",
+    "groups": {
+      "단기차입금": {"무역금융": "trade", "USANCE차입금": "usance", "일반차입금": "general", "원재료차입금": "material",
+                 "합계": "short_total"},
+      "사채": {"무보증 사모사채": "bond_plain", "유동화 사모사채": "bond_abs", "보증 사모사채": "bond_guar",
+              "소계": "bond_sub", "차감 : 유동성대체": "bond_less", "합계": "bond_total"},
+      "장기차입금": {"일반차입금": "lt_general", "사채": "lt_bond", "신종자본증권": "hybrid",
+                 "소계": "lt_sub", "차감 : 유동성대체": "lt_less", "합계": "lt_total"}
+    },
+    "labels": {"trade": "무역금융", "usance": "USANCE차입금", "general": "일반차입금", "material": "원재료차입금",
+               "bond_plain": "무보증 사모사채", "bond_guar": "보증 사모사채",
+               "lt_general": "일반차입금", "lt_bond": "사채", "hybrid": "신종자본증권"},
+    "lenders": {"trade": "PT.BANK KEB HANA INDONESIA 등", "usance": "산업은행 등", "general": "국민은행 등",
+                "material": "신한은행 등", "lt_general": "BANK KEB HANA PANAMA 등", "lt_bond": "신한금융투자",
+                "hybrid": "더블디비제일차㈜ 등"},
+    "rates": {"hybrid": "7.50%"},
+    "lt_bond_lenders": ["신한금융투자"],
+    "exprs": {
+      "trade": "연결정산표 2100202", "usance": "연결정산표 2100203", "general": "연결정산표 2100204",
+      "material": "연결정산표 2100205", "short_total": "위 줄의 합",
+      "bond_plain": "소계 − 보증 사모사채", "bond_guar": "L2 사채 중 무보증 외 (유동화·보증)",
+      "bond_abs": "L2 사채 중 무보증 외 (유동화·보증)", "bond_sub": "유동성사채 + 사채 (할인발행차금 차감)",
+      "bond_less": "연결정산표 유동성사채 (할인발행차금 차감)", "bond_total": "연결정산표 사채 (할인발행차금 차감)",
+      "lt_general": "소계 − 사채 − 신종자본증권", "lt_bond": "L2 장기차입금 중 차입처 신한금융투자",
+      "hybrid": "글로벌세아 연결조정분개 기타자본잉여금 → 장기차입금", "lt_sub": "유동성장기차입금 + 장기차입금",
+      "lt_less": "연결정산표 2100201", "lt_total": "연결정산표 2200101"
+    }
   },
   "insert_label": {
     "CF": {"비지배지분과의 거래(유출)": "비지배지분과의 거래"}

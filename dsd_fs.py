@@ -187,6 +187,9 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
             out += plan_dep_by_account(doc, report, conf)
     if mapping.get('goodwill') and report.get('GOODWILL') is not None:      # 9.3 영업권
         out += plan_goodwill(doc, report, mapping['goodwill'])
+    if mapping.get('borrowings') and report.get('BORROW') is not None:      # 10.1 차입금
+        import dsd_borrow
+        out += dsd_borrow.plan_borrowings(doc, report['BORROW'], mapping['borrowings'], bool(report.get('_carry')))
     return out
 
 

@@ -516,6 +516,8 @@ def apply(doc: DSDDocument, results: list[dict], selected=None) -> int:
             continue
         if it.get('_insert'):                   # 틀에 없는 재무제표 줄 추가
             doc.insert_at(*it['_insert'])
+            if it.get('_rowspan'):              # 구분 칸 세로 병합 늘리기
+                doc.replace_span(*it['_rowspan'])
             n += 1
             continue
         if it.get('_span'):                     # 문장 속 숫자 (sentences)

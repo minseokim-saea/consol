@@ -10042,6 +10042,16 @@ def dsd_report_preview():
                 for fk, ak in (('PPEROLL', 'f1_ppe'), ('INTROLL', 'f2_intangible')):
                     fs_rows[fk] = {r['key']: r.get('values') or {}
                                    for r in ((all_aggs.get(ak) or {}).get('net_table') or {}).get('rows') or []}
+                # 주석 10.1 차입금 — 연결정산표 + 주석합산 L1·L2 + 연결조정분개(신종자본증권)
+                try:
+                    import dsd_borrow, dsd_fs
+                    from consol_schema import get_journal as _gj
+                    fs_rows['BORROW'] = dsd_borrow.collect(
+                        ctx['result']['rows'], all_aggs.get('l1'), all_aggs.get('l2_long_term_borrowings'),
+                        all_aggs.get('l2_debentures'), _gj(gid, period), dsd_fs.load_fs_mapping()['borrowings'])
+                except Exception as e:  # noqa: BLE001
+                    traceback.print_exc()
+                    fs_rows['BORROW'] = {'error': f'차입금 자료 계산 실패: {e}'}
                 # 주석 9.3 영업권 — 주석합산 F2 영업권 명세 '수기조정 후'
                 gw = all_aggs.get('f2_goodwill') or {}
                 fs_rows['GOODWILL'] = {
