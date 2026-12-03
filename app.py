@@ -4959,6 +4959,38 @@ def _dep84_sga_less(ctx):
 AMORT92_CASH_CODES = ('4300302', '5300302')
 
 
+# 주석 16 당기제품제조원가 = 계열사 패키지 당기총제조비용(5400000) 합 + 제품매출원가(4200102) 연결조정·내부거래
+COGS16_MFG, COGS16_COGS = '5400000', '4200102'
+COGS16_OTHER = ('4200104', '4200106')            # 공사·임대매출원가 — 제품매출원가 없이 이것만 있는 회사는 제외
+
+
+def _cogs16_mfg(ctx):
+    """하위 연결그룹까지 내려가며 회사별 당기총제조비용과 단계별 4200102 조정(차변−대변)을 더한다.
+    공사원가처럼 제품매출원가로 가지 않는 제조비용(쌍용 등)은 기타매출원가 줄에 있으므로 뺀다.
+    반환 {'gross', 'elim', 'excluded': {회사: 금액}} (원)"""
+    out = {'gross': 0.0, 'elim': 0.0, 'excluded': {}}
+
+    def walk(c):
+        pl = ((c.get('agg') or {}).get('sheets') or {}).get('PL_MF') or {}
+        val = lambda code, co: float(((pl.get(code) or {}).get('by_company') or {}).get(co) or 0)
+        for co in (pl.get(COGS16_MFG) or {}).get('by_company') or {}:
+            v = val(COGS16_MFG, co)
+            if not val(COGS16_COGS, co) and any(val(x, co) for x in COGS16_OTHER):
+                if v:
+                    out['excluded'][co] = v
+            else:
+                out['gross'] += v
+        for r in c['result']['rows']:
+            if str(r.get('code') or '').strip() == COGS16_COGS:
+                out['elim'] += sum(s * float(r.get(k) or 0) for k, s in
+                                   (('dr_adj', 1), ('cr_adj', -1), ('dr_int', 1), ('cr_int', -1)))
+        for ru in c.get('rollups') or []:
+            walk(ru['sub_result'])
+
+    walk(ctx)
+    return out
+
+
 def _a3_pl_attach_cash_dep(agg, year):
     """A3 1. 투자부동산 관련 손익 — 감가상각비 합계는 패키지 합이 아니라
     글로벌세아(MGMT_GROUP_NAME) 현금정산표의 투자부동산상각비(4300304·5300304) 최종값 합.
@@ -10089,6 +10121,11 @@ def dsd_report_preview():
                 except Exception as e:  # noqa: BLE001
                     for k in dep_codes:
                         fs_rows[k] = {'error': f'현금정산표 상각비 계산 실패: {e}'}
+                # 주석 16 매출원가 — 당기제품제조원가
+                try:
+                    fs_rows['COGS16'] = _cogs16_mfg(ctx)
+                except Exception as e:  # noqa: BLE001
+                    fs_rows['COGS16'] = {'error': f'당기총제조비용 계산 실패: {e}'}
                 # 주석 8.1 유형자산 변동 — 주석합산 F1 순액 변동표 '수기조정 후'
                 # 주석 9.1 무형자산 변동 — 주석합산 F2 순액 변동표 '수기조정 후'
                 for fk, ak in (('PPEROLL', 'f1_ppe'), ('INTROLL', 'f2_intangible')):

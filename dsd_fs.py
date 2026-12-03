@@ -185,6 +185,8 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
         conf = mapping.get(key)
         if conf and (report.get('CF') if conf.get('total_ref') else report.get(conf.get('report', 'DEP84'))):
             out += plan_dep_by_account(doc, report, conf)
+    if mapping.get('cogs') and report.get('COGS16'):                        # 16 매출원가
+        out += plan_cogs(doc, report, mapping['cogs'])
     if mapping.get('goodwill') and report.get('GOODWILL') is not None:      # 9.3 영업권
         out += plan_goodwill(doc, report, mapping['goodwill'])
     if mapping.get('borrowings') and report.get('BORROW') is not None:      # 10.1 차입금
@@ -250,6 +252,91 @@ def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict
         v, raw, expr = vals[key]
         out.append(_ppe_item(dict(base, sheet='손익계산서' if key == 'sga' else base['sheet']),
                              t, r, ci, t.col_headers(), lab, v, raw, expr))
+    return out
+
+
+def plan_cogs(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
+    """주석 16 매출원가 (당기). 당기·전기가 각각 두 칸(세부 | 금액)인 표.
+      금액 줄       : 손익계산서 줄 (conf['lines'] {행: 'PL:줄이름'}), 합계 = 그 줄들의 합
+      기초·기말제품 : 재무상태표 제품의 전기말·당기말. 시스템에 전기 재무상태표가 없으면 틀 DSD 재무상태표에서
+      당기제품제조원가 : report['COGS16'] gross + elim (app._cogs16_mfg)
+      타계정대체    : 제품매출원가 − 기초 − 당기제품제조원가 + 기말
+    틀이 작년 DSD 면 전기 칸 = 틀의 당기 칸."""
+    data, carry = report['COGS16'], bool(report.get('_carry'))
+    base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''), 'review': False, 'message': '',
+            'sheet': '손익계산서'}
+
+    def err(msg, row=''):
+        return dict(base, row=row, col='', old='', new='', raw=None, status='error', expr='', message=msg)
+
+    t = doc.find_table(conf['anchor'], 1, conf.get('caption', ''))
+    heads = t.col_headers() if t is not None else {}
+    cur, pri = ([c for c in sorted(heads) if c and _lab_key(heads[c]) == h] for h in ('당기', '전기'))
+    if t is None or len(cur) != 2 or len(pri) != 2:
+        return [err('DSD 에서 매출원가 표를 찾지 못함')]
+    if data.get('error'):
+        return [err(data['error'])]
+    unit = _unit_of(t)
+
+    def rnd(x):
+        return int(abs(x) / unit + 0.5) * (1 if x >= 0 else -1)
+
+    try:
+        lines = {k: _sys_value(report, ref) for k, ref in conf['lines'].items()}
+        close = _sys_value(report, conf['stock'])
+    except KeyError as e:
+        return [err(str(e.args[0]))]
+    name = conf['stock'].partition(':')[2]
+    open_ = next((float(r.get('pri') or 0) for r in report.get('BS') or [] if norm(r.get('name')) == norm(name)), 0.0)
+    src = '보고용 재무상태표 제품 (전기말)'
+    if not open_:                                        # 전기 자료가 시스템에 없는 기간
+        bs = find_statement_tables(doc).get('BS')
+        want = '당기' if carry else '전기'
+        src = f"틀 DSD 재무상태표 제품 ({'작년 당기말' if carry else '전기말'})"
+        if bs is not None:
+            cols = _cur_cols(bs)
+            row = next((r for r in bs.body_rows() if r and norm(r[0].text) == norm(name)), None)
+            cells = [c for c in (row or []) if c.col and (c.col in cols) == (want == '당기')]
+            open_ = next((v for v in (parse_amount(c.text) for c in cells) if v), 0.0) * _unit_of(bs)
+    if not open_:
+        return [err('기초제품재고액(전기말 재무상태표 제품)을 찾지 못해 채우지 않음')]
+    main = next(iter(lines))                             # 첫 줄 = 제품매출원가
+    mfg = data['gross'] + data['elim']
+    v = {k: rnd(x) for k, x in lines.items()}
+    a, b, c = rnd(open_), rnd(mfg), rnd(close)
+    det = conf['detail']
+    note = (f"패키지 당기총제조비용 합 {data['gross']:,.0f}, 제품매출원가 연결조정·내부거래 {data['elim']:,.0f}"
+            + ('. 공사·임대원가라 뺀 회사: ' + ', '.join(f'{k} {x:,.0f}' for k, x in data['excluded'].items())
+               if data.get('excluded') else ''))
+    vals = {det['open']: (cur[0], a, src, '재무상태표', ''),
+            det['mfg']: (cur[0], b, '5400000 합 + 4200102 연결조정·내부거래', '패키지 PL_MF · 연결정산표', note),
+            det['other']: (cur[0], v[main] - a - b + c, '제품매출원가 − 기초 − 당기제품제조원가 + 기말', '역산', ''),
+            det['close']: (cur[0], -c, '-' + conf['stock'], '재무상태표', ''),
+            conf['total']: (cur[1], sum(v.values()), '위 매출원가 줄의 합', '손익계산서', '')}
+    vals.update({k: (cur[1], v[k], conf['lines'][k], '손익계산서', '') for k in lines})
+    vals = {_lab_key(k): x for k, x in vals.items()}
+    out, seen = [], set()
+    for r in t.body_rows():
+        lab = next((x.text.strip() for x in r if x.col == 0), '')
+        k = _lab_key(lab)
+        if k not in vals:
+            if lab:
+                out.append(err('매핑에 없는 줄 — 직접 확인', lab))
+            continue
+        seen.add(k)
+        ci, val, expr, sheet, msg = vals[k]
+        if carry:
+            for x, y in zip(cur, pri):
+                old, dst = t.cell_at(r, x), t.cell_at(r, y)
+                if old is None or dst is None or not (old.text.strip() or dst.text.strip()):
+                    continue
+                out.append(dict(base, row=lab, col=heads[y], old=dst.text, new=old.text.strip(), raw=None, sheet='',
+                                expr='틀의 당기 = 전기', dsd_table=t.index, _cell=dst, _text=True,
+                                status='ok' if dst.text.strip() == old.text.strip() else 'changed'))
+        it = _ppe_item(dict(base, sheet=sheet), t, r, ci, heads, lab, val, val * unit, expr)
+        it['message'] = it['message'] or msg
+        out.append(it)
+    out += [err('틀 DSD 에 이 줄이 없음 — 직접 확인', k) for k in vals if k not in seen]
     return out
 
 
