@@ -33,6 +33,9 @@
   group_aliases — company_master 에 없는 그룹 회사 이름 (피투자회사명 표기가 다른 경우)
   sentences[] — 주석 문장 속 숫자 (표가 아닌 문단). {id, name, text, sheet, expr, unit}
       text — 문장 일부, 숫자 자리는 {N} (예: '투자부동산 중 토지의 공시지가는 {N}백만원'). 공백은 무시하고 찾는다.
+             숫자가 여럿이면 {N2}·{N3}… (전기는 {P2}·{P3}…), '{$}' = 'USD' 또는 '$'.
+      row — 미리보기에 보일 이름 (기본 text), label — 숫자가 여럿일 때 각 숫자의 이름
+      values — {'N2': {expr, where, sheet, unit, label}} 번호 붙은 숫자의 계산식 (쓰지 않은 항목은 문장 공통값). where = 표 cells 와 같은 행 필터
       expr — 표 cells 와 같은 계산식, unit 으로 나눠 반올림 (예: 1000000 = 백만원). 음수·0 도 그대로 숫자로.
   tables[].by_name — 표 행을 시트 행과 이름으로 맞춰 채운다 (회사별 명세 표)
       key      — 시트의 이름 열 (예: '피투자회사명')
@@ -483,6 +486,9 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
                 item['message'] = f'줄 이름도 바꿉니다: {lab.text.strip()} → {want}'
     out += plan_sentences(doc, sheets, mapping.get('sentences') or [], bool(mapping.get('_carry')),
                           mapping.get('_fs'))
+    if mapping.get('pledged'):
+        import dsd_pledge
+        out += dsd_pledge.plan_pledged(doc, sheets, mapping['pledged'])
     return out
 
 
@@ -490,7 +496,7 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
                    fs: dict | None = None) -> list[dict]:
     """sentences[] — 문단 속 숫자를 주석합산 값으로 바꾼다 (위 설명 참고).
     DSD 원문에서 text 를 찾되 글자 사이 공백·줄바꿈·태그는 무시한다.
-    숫자 자리: {N} = 당기 (sheet·expr 값), {P} = 전기 — carry(틀이 작년 DSD)면 틀의 {N} 숫자를 옮기고,
+    숫자 자리: {N}·{N2}… = 당기 (sheet·expr 값), {P}·{P2}… = 전기 — carry(틀이 작년 DSD)면 틀의 같은 번호 {N} 숫자를 옮기고,
     아니면(같은 해 틀) 그대로 둔다.
     당기 값은 sheet·expr 대신 sys(보고용 재무제표 줄 ['BS:줄이름', …] 의 합)로 줄 수 있다. over 가 있으면 그 합으로 나눈 비율."""
     def fs_value(c):
@@ -508,22 +514,29 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
     out = []
     gap = r'(?:\s|&nbsp;|<[^>]*>)*'
     lit = lambda x: gap.join(re.escape(ch) for ch in re.sub(r'\s+', '', x))
+    slot = re.compile(r'\{[NP]\d?\}')
     for c in conf:
-        parts = re.split(r'(\{[NP]\})', c['text'])
-        slots = [x[1] for x in parts if x in ('{N}', '{P}')]
+        parts = re.split(r'(\{[NP]\d?\}|\{\$\})', c['text'])
+        slots = [x[1:-1] for x in parts if slot.fullmatch(x)]
+        of = {k: dict(c, **((c.get('values') or {}).get(k) or {})) for k in slots}
         base = dict(table_id=c.get('id', ''), table_name=c.get('name', ''), col='숫자',
                     old='', new='', raw=None, status='error', message=c.get('message', ''), review=bool(c.get('review')),
                     sheet='보고용 재무제표' if c.get('sys') else c.get('sheet', ''),
                     expr=' + '.join(c['sys']) + (' ÷ ' + ' + '.join(c['over']) if c.get('over') else '')
                     if c.get('sys') else c.get('expr', ''),
-                    row=re.sub(r'\s+', ' ', c['text'].replace('{N}', '□').replace('{P}', '■')))
-        items = [dict(base, col='당기' if k == 'N' else '전기') if len(slots) > 1 else dict(base)
-                 for k in slots]
+                    row=c.get('row') or re.sub(r'\s+', ' ', re.sub(r'\{P\d?\}', '■', re.sub(r'\{N\d?\}', '□', c['text'])).replace('{$}', 'USD')))
+        multi = len({k[1:] for k in slots}) > 1
+        lab = {k[1:]: of[k].get('label') or f'{k[1:] or 1}번째' for k in slots if k[0] == 'N'}
+        items = [dict(base, col=('당기' if k[0] == 'N' else '전기') + (f' {lab[k[1:]]}' if multi else ''))
+                 if len(slots) > 1 else dict(base) for k in slots]
         for k, it in zip(slots, items):
-            if k == 'P':
+            if multi and k[0] == 'N' and not c.get('sys'):
+                it['expr'] = of[k].get('expr', '') + (f" ({of[k]['where']})" if of[k].get('where') else '')
+            if k[0] == 'P':
                 it.update(sheet='', expr='틀의 당기 숫자 (작년 DSD 면)')
         out += items
-        pat = ''.join(gap + r'(-?[\d,]+(?:\.\d+)?)' + gap if x in ('{N}', '{P}') else lit(x) for x in parts)
+        pat = ''.join(gap + r'(-?[\d,]+(?:\.\d+)?)' + gap if slot.fullmatch(x)
+                      else gap + r'(?:USD|\$)' + gap if x == '{$}' else lit(x) for x in parts)
         m = re.search(pat, doc.text)
         if not m:
             for it in items:
@@ -533,18 +546,20 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
         for n, (k, it) in enumerate(zip(slots, items)):
             a, b = m.span(n + 1)
             it['old'] = m.group(n + 1)
-            if k == 'N':
+            if k[0] == 'N':
+                v_ = of[k]
                 try:
-                    raw = fs_value(c) if c.get('sys') else evaluate(sheets, c.get('sheet', ''), c['expr'])
+                    raw = fs_value(v_) if v_.get('sys') else evaluate(sheets, v_.get('sheet', ''), v_['expr'],
+                                                                      v_.get('where', ''))
                 except Exception as e:  # noqa: BLE001
                     it['message'] = str(e)
                     continue
-                unit = c.get('unit', 1) or 1
+                unit = v_.get('unit', 1) or 1
                 v = int(abs(raw) / unit + 0.5) * (1 if raw >= 0 else -1)
                 it['raw'] = raw
                 it['new'] = f'{v:,}'
             else:
-                v = parse_amount(olds['N'] if carry else it['old'])
+                v = parse_amount(olds['N' + k[1:]] if carry else it['old'])
                 v = int(round(v)) if v is not None else None
                 it['raw'] = v
                 it['new'] = f'{v:,}' if v is not None else it['old']
@@ -589,9 +604,9 @@ def apply(doc: DSDDocument, results: list[dict], selected=None) -> int:
             add_rowspan(it)
             n += 1
             continue
-        if it.get('_span'):                     # 문장 속 숫자 (sentences)
+        if it.get('_span'):                     # 문장 속 숫자 (sentences), _raw = 표 줄 전체 교체 (pledged)
             if it['status'] == 'changed':
-                doc.replace_span(*it['_span'], it['new'])
+                doc.replace_span(*it['_span'], it.get('_raw', it['new']))
                 n += 1
             continue
         cell = it.get('_cell')
