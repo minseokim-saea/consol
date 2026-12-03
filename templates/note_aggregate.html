@@ -1905,22 +1905,59 @@ function renderF2Goodwill(data) {
         <span class="category-key">2</span><span class="category-name">영업권 명세</span>
         <span class="ms-auto small text-muted">(단위: 원)</span>
       </div>
+      <div class="px-3 pt-2 pb-1 d-flex align-items-center gap-2">
+        <span class="small text-muted">수기조정은 재분류용입니다 — 합계가 0 이어야 저장됩니다.
+          (1,234) 처럼 괄호는 음수. 빈칸은 조정 없음.</span>
+        <button class="btn btn-sm btn-primary ms-auto text-nowrap" onclick="saveGoodwillAdj()">
+          <i class="bi bi-save me-1"></i>수기조정 저장</button>
+      </div>
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
-          <thead><tr><th>구분</th><th class="num">당기말</th><th>출처</th></tr></thead>
+          <thead><tr><th>구분</th><th class="num">계산</th><th class="num">수기조정</th><th class="num">수기조정 후</th><th>출처</th></tr></thead>
           <tbody>
             ${(data.rows || []).map(r => `<tr>
-              <td class="text-nowrap">${escHtml(r.name)}</td><td class="num num-krw">${neg(r.amount)}</td>
+              <td class="text-nowrap">${escHtml(r.name)}</td><td class="num text-muted">${neg(r.computed)}</td>
+              <td class="num"><input type="text" class="form-control form-control-sm text-end gw-adj-inp" style="min-width:130px"
+                   data-name="${escHtml(r.name)}" value="${r.adj ? escHtml(fmtNum(r.adj)) : ''}"></td>
+              <td class="num num-krw">${neg(r.amount)}</td>
               <td class="small text-muted">${r.sources.map(x => escHtml(x.source) + (r.sources.length > 1 ? ' : ' + neg(x.amount) : '')).join('<br>')}</td>
             </tr>`).join('')}
-            <tr class="table-light"><td><strong>합계</strong></td><td class="num num-krw"><strong>${neg(data.total)}</strong></td><td></td></tr>
-            <tr><td>연결정산표 영업권</td><td class="num">${neg(data.consol_total)}</td><td class="small text-muted">글로벌세아 연결정산표 1230506 최종</td></tr>
-            <tr><td>차이</td><td class="num ${ok ? '' : 'text-danger'}">${neg(data.diff)}</td><td></td></tr>
+            <tr class="table-light"><td><strong>합계</strong></td><td class="num"><strong>${neg(data.computed_total)}</strong></td><td class="num text-primary"><strong>${neg(data.adj_total)}</strong></td><td class="num num-krw"><strong>${neg(data.total)}</strong></td><td></td></tr>
+            <tr><td>연결정산표 영업권</td><td></td><td></td><td class="num">${neg(data.consol_total)}</td><td class="small text-muted">글로벌세아 연결정산표 1230506 최종</td></tr>
+            <tr><td>차이</td><td></td><td></td><td class="num ${ok ? '' : 'text-danger'}">${neg(data.diff)}</td><td></td></tr>
           </tbody>
         </table>
       </div>
       <div class="small text-muted px-3 py-2">${(data.notes || []).map(escHtml).join('<br>')}</div>
     </div>`;
+}
+
+async function saveGoodwillAdj() {
+  const year = document.getElementById('yearSelect').value;
+  const values = {};
+  let sum = 0;
+  for (const el of document.querySelectorAll('.gw-adj-inp')) {
+    const v = (el.value || '').trim();
+    if (v === '') continue;
+    const n = parseAmtInput(v);
+    if (n === null) { alert('금액을 숫자로 입력해주세요: ' + v); el.focus(); return; }
+    values[el.dataset.name] = v;
+    sum += n;
+  }
+  if (Math.abs(sum) >= 0.5) {
+    alert('수기조정 합계가 0 이 아니라 저장하지 않았습니다.\n합계: ' + fmtNum(sum, 0));
+    return;
+  }
+  try {
+    const res = await fetch('/admin/note-aggregate/f2-goodwill/net-adj', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({year: year, values: values}),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
+    selectAgg('f2-goodwill');
+    runAgg();
+  } catch (e) { alert('저장 실패: ' + e); }
 }
 
 // F1 유형자산(CF4) · F2 무형자산(CF4-1) 공용 — data.api 로 저장 주소를 고른다

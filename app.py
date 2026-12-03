@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 import json
+import math
 import secrets
 import threading
 import functools
@@ -5643,6 +5644,7 @@ def admin_note_aggregate_f2_intangible():
 # ── F2 2. 영업권 명세
 GOODWILL_CODE = '1230506'
 GOODWILL_ORACLE_CODE = '12090101'                # 세아상역 OracleTB 영업권(GOODWILL)
+GOODWILL_ADJ_KEY = 'f2_goodwill_adj'             # 수기조정 {기간: {표기 이름: 금액}}
 GOODWILL_JOURNAL_NAMES = {                       # 상역 연결조정분개 회사코드 → 명세 표기
     'KTP': '태림페이퍼', 'PYW': 'PT.YOUNG WON INDONESIA', 'TGQ': 'Tegra, LLC'}
 GOODWILL_ORDER = ['태림페이퍼', '세아상역(*)', 'PT.YOUNG WON INDONESIA', 'CENTEXSA.S.A.', '쌍용건설㈜',
@@ -5723,12 +5725,20 @@ def _goodwill_detail(year):
                 add('S2A', tb['entries'], f'{own} OracleTB {GOODWILL_ORACLE_CODE} 합병·합산분개 ({rows})')
                 add('세아상역(*)', total - tb['entries'], f'{own} 패키지 영업권 {total:,.0f} − S2A')
     order = {n: i for i, n in enumerate(GOODWILL_ORDER)}
-    rows = [{'name': n, 'amount': sum(x['amount'] for x in src), 'sources': src}
-            for n, src in sorted(lines.items(), key=lambda kv: (order.get(kv[0], 99), kv[0]))]
+    manual = (_load_note_agg_manuals().get(GOODWILL_ADJ_KEY) or {}).get(year) or {}
+    # 정해진 회사 줄은 금액이 없어도 보인다 (수기조정으로 옮겨 넣을 수 있게)
+    names = sorted(set(GOODWILL_ORDER) | set(lines) | set(manual), key=lambda n: (order.get(n, 99), n))
+    rows = []
+    for n in names:
+        src = lines.get(n) or []
+        calc, adj = sum(x['amount'] for x in src), float(manual.get(n) or 0)
+        rows.append({'name': n, 'computed': calc, 'adj': adj, 'amount': calc + adj, 'sources': src})
     total = sum(r['amount'] for r in rows)
     consol = float(top.get('final') or 0) if top is not None else None
     return {'year': year, 'rows': rows, 'total': total, 'consol_total': consol,
-            'diff': None if consol is None else total - consol, 'errors': errors, 'scanned': len(rows),
+            'computed_total': sum(r['computed'] for r in rows), 'adj_total': sum(r['adj'] for r in rows),
+            'diff': None if consol is None else total - consol, 'errors': errors,
+            'scanned': sum(1 for r in rows if r['amount']),
             'notes': ['(*) 세아상역(개별) 패키지 영업권에서 S2A 를 뺀 금액']}
 
 
@@ -5742,6 +5752,46 @@ def admin_note_aggregate_f2_goodwill():
     agg = _goodwill_detail(year)
     _attach_l4_excel(agg, year, build_f2_goodwill_excel, 'F2_영업권명세', 'F2-2')
     return jsonify(agg)
+
+
+@app.route('/admin/note-aggregate/f2-goodwill/net-adj', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_f2_goodwill_net_adj():
+    """영업권 명세 수기조정 — {year, values: {표기 이름: 금액}}. 그 기간 값을 통째로 바꾼다 (빈값은 지움).
+    재분류용이라 합계가 0 이 아니면 저장하지 않는다."""
+    body = request.get_json(silent=True) or {}
+    year = (body.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    values = body.get('values')
+    if not isinstance(values, dict):
+        return jsonify({'error': '수기조정 값이 올바르지 않습니다.'}), 400
+    vals = {}
+    for name, raw in values.items():
+        if raw in (None, ''):
+            continue
+        try:
+            v = _parse_manual_amount(raw)
+        except ValueError:
+            v = float('nan')
+        if not math.isfinite(v):
+            return jsonify({'error': f'{name}: 금액을 숫자로 입력해주세요.'}), 400
+        if v:
+            vals[name] = v
+    if abs(sum(vals.values())) >= 0.5:
+        return jsonify({'error': f'수기조정 합계가 0 이 아닙니다 — {sum(vals.values()):,.0f}'}), 400
+    with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
+        data = _load_note_agg_manuals()
+        ys = data.setdefault(GOODWILL_ADJ_KEY, {})
+        if vals:
+            ys[year] = vals
+        else:
+            ys.pop(year, None)
+        if not ys:
+            data.pop(GOODWILL_ADJ_KEY, None)
+        _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
+    print(f"[주석합산 F2-2] 영업권 수기조정 {year} = {vals} ({session.get('username')})", flush=True)
+    return jsonify({'ok': True, 'year': year, 'values': vals})
 
 
 def _fx_aggregate_route(kind):

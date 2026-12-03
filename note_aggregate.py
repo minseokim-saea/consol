@@ -1479,20 +1479,24 @@ def build_f2_goodwill_excel(agg_data, output_path):
             c.font = _XL_HDR_FONT; c.fill = _XL_HDR_FILL
             c.alignment = Alignment(horizontal='center', vertical='center')
 
-    head(ws, 3, ['구분', '당기말'])
+    head(ws, 3, ['구분', '계산', '수기조정', '수기조정 후'])
     r = 4
-    tail = [('합계', agg_data.get('total')), ('연결정산표 영업권', agg_data.get('consol_total')), ('차이', agg_data.get('diff'))]
-    for name, v in [(x['name'], x['amount']) for x in agg_data.get('rows') or []] + tail:
+    out = [(x['name'], x['computed'], x['adj'], x['amount']) for x in agg_data.get('rows') or []]
+    out += [('합계', agg_data.get('computed_total'), agg_data.get('adj_total'), agg_data.get('total')),
+            ('연결정산표 영업권', None, None, agg_data.get('consol_total')), ('차이', None, None, agg_data.get('diff'))]
+    for name, *vals in out:
         ws.cell(r, 1, name).font = _XL_DATA
-        c = ws.cell(r, 2, v)
-        c.number_format = _XL_NUM_FMT
-        c.font = _XL_TOTAL_FONT if name == '합계' else _XL_DATA
+        for j, v in enumerate(vals, 2):
+            c = ws.cell(r, j, v)
+            c.number_format = _XL_NUM_FMT
+            c.font = _XL_TOTAL_FONT if name == '합계' else _XL_DATA
         r += 1
     for n in (agg_data.get('notes') or []) + [f"확인 필요: {e}" for e in agg_data.get('errors') or []]:
         ws.cell(r, 1, n).font = _XL_DATA
         r += 1
     ws.column_dimensions['A'].width = 34
-    ws.column_dimensions['B'].width = 22
+    for col in 'BCD':
+        ws.column_dimensions[col].width = 22
     ws2 = wb.create_sheet('출처별')
     head(ws2, 1, ['구분', '출처', '금액'])
     r = 2
@@ -7210,7 +7214,8 @@ def build_all_in_one_excel(year, all_aggs, output_path):
              ('전체 KRW 합계', agg.get('total') or 0, 'num'),
              ('연결정산표 영업권', agg.get('consol_total'), 'num'),
              ('차이', agg.get('diff'), 'num')],
-            [('구분', 34, 'name', 'text'), ('당기말(KRW)', 22, 'amount', 'num'), ('출처', 80, 'source_text', 'text')],
+            [('구분', 34, 'name', 'text'), ('계산(KRW)', 22, 'computed', 'num'), ('수기조정(KRW)', 22, 'adj', 'num'),
+             ('수기조정 후(KRW)', 22, 'amount', 'num'), ('출처', 80, 'source_text', 'text')],
             [dict(x, source_text=' / '.join(y['source'] for y in x.get('sources') or [])) for x in agg.get('rows') or []])
         sections_meta.append((sheet, '영업권 명세', 'KRW', agg.get('total') or 0))
 
