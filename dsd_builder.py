@@ -493,8 +493,15 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
                 it['new'] = f'{v:,}' if v is not None else it['old']
                 if not carry:
                     it['message'] = '틀이 같은 해 DSD — 전기 숫자는 그대로'
-            it['_span'] = (a, b)
             it['status'] = 'ok' if parse_amount(it['old']) == v else 'changed'
+            # 단위 오타 바로잡기: 숫자 바로 뒤가 '만원' 인데 금액은 백만원 단위 (25YE 8.3 '전기말: 3,542,070만원')
+            if c.get('unit_text') == '백만원' and doc.text[b:b + 2] == '만원':
+                b += 2
+                it['old'] += '만원'
+                it['new'] += '백만원'
+                it['status'] = 'changed'
+                it['message'] = (it['message'] + ' · ' if it['message'] else '') + "단위 오타 '만원' → '백만원'"
+            it['_span'] = (a, b)
     return out
 
 
