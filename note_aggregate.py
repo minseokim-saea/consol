@@ -2922,6 +2922,50 @@ def extract_tx_loss_carryforward_maturity(file_path, sheet_name='TX',
     return {'sheet_found': True, 'buckets': buckets, 'error': None}
 
 
+# L2 3번 표의 계정 순서 (계정별 합계 표시 순서)
+L2_MATURITY_ACCOUNTS = ('차입금', '사채', '미지급금', '미지급비용', '보증금')
+
+
+def l2_maturity_account_totals(rows):
+    """만기 분석 상세 행 → 대주구분(제3자 → 연결범위회사 → 그 밖)·계정별 KRW 합계, 마지막은 전체.
+    반환: [{'group', 'account', 'sub': 소계 줄 여부, 'krw_within_1y', …, 'krw_total'}]"""
+    keys = ['krw_within_1y', 'krw_within_2y', 'krw_within_5y', 'krw_over_5y', 'krw_total']
+    order = {a: i for i, a in enumerate(L2_MATURITY_ACCOUNTS)}
+    g_order = {'제3자': 0, '연결범위회사': 1}
+
+    def group_of(r):
+        return r.get('creditor_type') or '(대주구분 없음)'
+
+    def block(name, part):
+        accts = sorted({r['account'] for r in part}, key=lambda x: (order.get(x, len(order)), x))
+        out = [{'group': name, 'account': a or '(계정명 없음)', 'sub': False,
+                **{k: sum(r[k] for r in part if r['account'] == a) for k in keys}} for a in accts]
+        return out + [{'group': name, 'account': '합계' if name == '전체' else '소계', 'sub': True,
+                       **{k: sum(r[k] for r in part) for k in keys}}]
+
+    out = []
+    for g in sorted({group_of(r) for r in rows}, key=lambda x: (g_order.get(x, 2), x)):
+        out += block(g, [r for r in rows if group_of(r) == g])
+    return out + block('전체', rows) if rows else []
+
+
+def _write_maturity_accounts(ws, r, c, agg_data, intervals):
+    """만기 분석 대주구분·계정별 KRW 합계표를 (r, c) 부터 쓴다. 반환: 다음 빈 행."""
+    for j, h in enumerate(['대주구분', '계정명'] + [lbl for _k, lbl in intervals], c):
+        cell = ws.cell(r, j, h); cell.font = _XL_HDR_FONT; cell.fill = _XL_HDR_FILL
+        cell.alignment = Alignment(horizontal='center')
+    for a in agg_data.get('account_totals') or []:
+        r += 1
+        for j, k in enumerate(['group', 'account'] + [f'krw_{k}' for k, _l in intervals], c):
+            cell = ws.cell(r, j, a[k])
+            cell.font = _XL_TOTAL_FONT if a['sub'] else _XL_DATA
+            if a['sub']:
+                cell.fill = _XL_TOTAL_FILL
+            if k.startswith('krw_'):
+                cell.number_format = _XL_NUM_FMT
+    return r + 1
+
+
 def extract_l2_maturity_analysis(file_path, sheet_name='L2', max_row_scan=80):
     """L2 시트의 3. 부채성 금융상품의 만기 분석내역 추출.
 
@@ -5520,16 +5564,10 @@ def build_l2_maturity_excel(agg_data, output_path):
         ('total',     '합계'),
     ]
     r = 7
-    ws.cell(r, 1, '만기 구간별 KRW 합계').font = Font(bold=True, color='1F3864', size=11)
-    r += 1
-    for key, lbl in intervals:
-        ws.cell(r, 1, lbl).font = _XL_DATA
-        cell = ws.cell(r, 2, agg_data.get(f'krw_{key}') or 0)
-        cell.font = _XL_DATA
-        if key == 'total':
-            cell.font = Font(bold=True, color='9C5700', name='Arial', size=11)
-        cell.number_format = _XL_NUM_FMT
-        r += 1
+    ws.cell(r, 1, '대주구분 · 계정별 KRW 합계').font = Font(bold=True, color='1F3864', size=11)
+    for j in range(3, 12):
+        ws.column_dimensions[get_column_letter(j)].width = 20
+    r = _write_maturity_accounts(ws, r + 1, 1, agg_data, intervals)
 
     # 통화별 합계
     by_cur = agg_data.get('total_by_currency') or {}
@@ -7487,7 +7525,8 @@ def build_all_in_one_excel(year, all_aggs, output_path):
         col_defs.append(('Spot', 10, 'spot', 'rate'))
         for k, lbl in zip(interval_keys, interval_lbls):
             col_defs.append((f'{lbl}(KRW)', 18, f'krw_{k}', 'num'))
-        _aio_write_section(wb, sheet, 'L2 3. 부채성 금융상품 만기 분석',
+        n_acct = len(agg.get('account_totals') or [])
+        ws = _aio_write_section(wb, sheet, 'L2 3. 부채성 금융상품 만기 분석',
             [('결산기간', agg.get('year'), 'text'),
              ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
              ('입력 회사 수', agg.get('with_data_count') or 0, 'int'),
@@ -7495,8 +7534,13 @@ def build_all_in_one_excel(year, all_aggs, output_path):
              ('1~2년 KRW', agg.get('krw_within_2y') or 0, 'num'),
              ('2~5년 KRW', agg.get('krw_within_5y') or 0, 'num'),
              ('5년 초과 KRW', agg.get('krw_over_5y') or 0, 'num'),
-             ('전체 KRW 합계', agg.get('krw_total') or 0, 'num')],
+             ('전체 KRW 합계', agg.get('krw_total') or 0, 'num')]
+            + [None] * max(0, n_acct - 7),
             col_defs, agg.get('rows') or [])
+        # 상단 요약 오른쪽에 대주구분·계정별 합계 (Spot 열에도 금액이 오므로 넓힌다)
+        ws.column_dimensions['J'].width = 18
+        ws.freeze_panes = None                      # 위쪽 표가 길어 틀 고정하면 스크롤이 안 된다
+        _write_maturity_accounts(ws, 3, 5, agg, list(zip(interval_keys, interval_lbls)))
         sections_meta.append((sheet, '만기 분석', 'KRW 합계',
                               agg.get('krw_total') or 0))
 

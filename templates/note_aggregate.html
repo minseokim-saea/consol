@@ -2433,21 +2433,30 @@ function renderL2Maturity(data) {
       </span>
     </div>`;
 
-  // 만기 구간별 KRW 합계
+  // 대주구분(제3자·연결범위회사·전체) · 계정별 KRW 합계
+  const accts = data.account_totals || [];
+  const acctRow = (a, i) => `<tr${a.sub ? ' style="font-weight:700;background:#fff8e1;"' : ''}>
+      ${i && accts[i-1].group === a.group ? '' :
+        `<td rowspan="${accts.filter(x => x.group === a.group).length}" style="font-weight:700;vertical-align:middle;background:#fff;">${escHtml(a.group)}</td>`}
+      <td>${escHtml(a.account)}</td>
+      ${intervals.map(([k, _]) => `<td class="num ${k==='total'?'num-krw':''}">${fmtNum(a['krw_'+k] || 0, 0)}</td>`).join('')}
+    </tr>`;
   const totalsBlock = `
     <div class="category-block">
       <div class="category-head">
         <span class="category-key">합계</span>
-        <span class="category-name">만기 구간별 KRW 합계</span>
+        <span class="category-name">대주구분 · 계정별 KRW 합계</span>
       </div>
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
           <thead><tr>
+            <th>대주구분</th>
+            <th>계정명</th>
             ${intervals.map(([_, lbl]) => `<th class="num">${escHtml(lbl)}</th>`).join('')}
           </tr></thead>
-          <tbody><tr>
-            ${intervals.map(([k, _]) => `<td class="num ${k==='total'?'num-krw':''}">${fmtNum(data['krw_'+k] || 0, 0)}</td>`).join('')}
-          </tr></tbody>
+          <tbody>
+            ${accts.map(acctRow).join('')}
+          </tbody>
         </table>
       </div>
     </div>`;
