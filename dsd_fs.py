@@ -655,6 +655,11 @@ def _sys_value(report, ref):
     sign = -1 if ref.startswith('-') else 1
     ref = ref.lstrip('-')
     stmt, _, name = ref.partition(':')
+    if stmt == 'TB':                                     # 'TB:2200501' → 연결정산표 계정 최종값
+        tb = report.get('TB') or {}
+        if name not in tb:
+            raise KeyError(f'연결정산표에 계정 {name} 이 없음')
+        return sign * float(tb[name] or 0)
     name, _, nth = name.partition('#')
     hits = [r for r in (report.get(stmt) or []) if norm(r.get('name')) == norm(name)]
     k = int(nth or 1)
@@ -668,12 +673,14 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
 
     notes[]: {id, name, anchor, caption?, nth?, unit?, cells[]}
       cells[]: row (행 문구 — 그 행 앞쪽 칸 중 하나와 일치, 공백·(*1) 무시), nth (같은 문구 몇 번째),
-               col (열 머리글), sys ('BS:줄이름' 또는 목록 = 합계, '#2' = 같은 이름 두 번째, '-' = 차감)
+               col (열 머리글), sys ('BS:줄이름' 또는 목록 = 합계, '#2' = 같은 이름 두 번째, '-' = 차감,
+               'TB:계정코드' = 연결정산표 계정 최종값)
                또는 const (고정값), sign, div (나눈 뒤 원 단위 반올림), unit (기본: 표 단위), review
     틀 칸의 숫자 뒤 글자(' 원', ' 주')는 그대로 붙인다."""
     out = []
     for tb in conf:
-        base = {'table_id': tb.get('id', ''), 'table_name': tb.get('name', ''), 'sheet': '보고용 재무제표'}
+        base = {'table_id': tb.get('id', ''), 'table_name': tb.get('name', ''),
+                'sheet': tb.get('sheet', '보고용 재무제표')}
         t = doc.find_table(tb['anchor'], int(tb.get('nth', 1)), tb.get('caption', ''))
         for c in tb.get('cells', []):
             refs = c.get('sys') if isinstance(c.get('sys'), list) else ([c['sys']] if c.get('sys') else [])

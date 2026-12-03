@@ -6499,13 +6499,30 @@ def _build_group_subtotals(period, rows, item_keys):
              'krw': acc[g]['krw']} for g in ordered]
 
 
+# 주석합산 L3-1(확정급여채무) 대상 = IFRS 적용 회사: 태림 연결그룹 전체 + 쌍용건설·인디에프.
+# 해외 자회사 등이 L3-1 시트에 입력해도 합산하지 않는다.
+L31_GROUP = '태림'
+L31_COMPANIES = ('쌍용건설', '인디에프')             # 회사명이 이 문구로 시작
+
+
+def _l31_files(year):
+    """L3-1 합산 대상 회사의 패키지 파일만."""
+    gmap, _order = _company_group_map(year)
+    heads = tuple(_norm_co(x) for x in L31_COMPANIES)
+    return [f for f in _collect_files_for_year(year)
+            if gmap.get(_norm_co(f.get('company'))) == L31_GROUP
+            or _norm_co(f.get('company')).startswith(heads)]
+
+
 def _l3_process_pivot(year, extractor, item_keys, log_tag, rate_type='spot',
-                      with_groups=False):
+                      with_groups=False, files=None):
     """L3 1/2번 (항목별 단일 금액 피벗) 회사별 추출 + 합산.
 
     with_groups=True 이면 결과에 'group_subtotals'(연결그룹별 KRW 소계) 포함.
+    files: 합산할 패키지 (기본: 그 기간 전체)
     """
-    files = _collect_files_for_year(year)
+    if files is None:
+        files = _collect_files_for_year(year)
     import time as _time
     central_current = _get_current_fx_for_period(year)
 
@@ -7167,7 +7184,8 @@ def admin_note_aggregate_l31_dbo():
                  'experience_adjustment', 'payment',
                  'business_combination', 'others', 'ending']
     agg = _l3_process_pivot(year, extract_l31_dbo_changes,
-                            item_keys, 'L3-1-1', rate_type='avg')
+                            item_keys, 'L3-1-1', rate_type='avg',
+                            files=_l31_files(year))
     _attach_l4_excel(agg, year, build_l31_dbo_excel,
                      'L3-1_확정급여채무변동', 'L3-1-1')
     return jsonify(agg)
@@ -7184,7 +7202,8 @@ def admin_note_aggregate_l31_plan_asset():
                  'employer_contribution', 'payment',
                  'business_combination', 'others', 'ending']
     agg = _l3_process_pivot(year, extract_l31_plan_asset_changes,
-                            item_keys, 'L3-1-2', rate_type='avg')
+                            item_keys, 'L3-1-2', rate_type='avg',
+                            files=_l31_files(year))
     _attach_l4_excel(agg, year, build_l31_plan_asset_excel,
                      'L3-1_사외적립자산변동', 'L3-1-2')
     return jsonify(agg)
@@ -7203,7 +7222,7 @@ def admin_note_aggregate_l31_assumptions():
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
 
-    files = _collect_files_for_year(year)
+    files = _l31_files(year)
     import time as _time
 
     def _process(f):
@@ -7297,7 +7316,7 @@ def admin_note_aggregate_l31_sensitivity():
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
 
-    files = _collect_files_for_year(year)
+    files = _l31_files(year)
     import time as _time
     central_current = _get_current_fx_for_period(year)
 
@@ -7384,7 +7403,7 @@ def admin_note_aggregate_l31_plan_breakdown():
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
 
-    files = _collect_files_for_year(year)
+    files = _l31_files(year)
     import time as _time
     central_current = _get_current_fx_for_period(year)
 
@@ -7468,7 +7487,7 @@ def admin_note_aggregate_l31_plan_managers():
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
 
-    files = _collect_files_for_year(year)
+    files = _l31_files(year)
     import time as _time
     central_current = _get_current_fx_for_period(year)
 
@@ -10046,6 +10065,9 @@ def dsd_report_preview():
                                                   prior_ctx=pctx, prior_mode=pm)['rows']
                            for st in ('BS', 'PL', 'CF')}
                 fs_rows['SUBS'] = _dsd_sub_values(ctx)
+                # 연결정산표 계정별 최종값 — 매핑의 'TB:계정코드'
+                fs_rows['TB'] = {str(r['code']).strip(): float(r.get('final') or 0)
+                                 for r in ctx['result']['rows'] if r.get('code')}
                 # 주석 5.2 매도가능증권 변동 — 주석합산 A2-2 '연결조정 반영 후' (없으면 합계)
                 a2r = all_aggs.get('a2_securities_roll') or {}
                 fs_rows['A2ROLL'] = ((a2r.get('consol_adj') or {}).get('adjusted_krw')
