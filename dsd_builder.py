@@ -24,6 +24,9 @@
                '열!@그룹' = 그 열의 회사명이 그룹 회사(company_master + group_aliases)면 제외,
                '열@그룹' = 그룹 회사만 (연결조정으로 제거되는 내부 지분 등)
       sheet, unit, decimals — 선택
+      insert — 틀에 이 행이 없고 금액이 있으면 여기 적은 행('|' 로 여러 문구) 아래에 줄을 추가한다.
+               나머지 열은 '-'. 채우는 열이 하나인 표에만 쓴다
+      rename — true 면 찾은 행의 문구를 row 의 첫 문구로 바꾼다
       round_rows — true 면 데이터 행마다 단위로 반올림한 뒤 합산
       sum_above  — true 면 expr 대신 표에서 이 행 위의 같은 열 값 합계 (이번에 채우는 칸은 새 값,
                    확인필요 칸과 채우지 않는 칸은 틀 값). 합계 행이 표 안의 행들과 맞는다.
@@ -42,6 +45,7 @@
 from __future__ import annotations
 
 import ast
+import html as _html
 import json
 import operator
 import re
@@ -254,7 +258,6 @@ def load_mapping(path=None) -> dict:
 
 def _plan_by_name(doc, tbl, t, sheets, default_unit) -> list[dict]:
     """tables[].by_name — 회사별 명세 표를 시트 행과 이름으로 맞춰 채운다 (위 설명 참고)."""
-    import html as _html
     conf = t['by_name']
     base = {'table_id': t.get('id', ''), 'table_name': t.get('name', ''), 'review': False,
             'sheet': t.get('sheet', '')}
@@ -368,6 +371,31 @@ def _plan_by_name(doc, tbl, t, sheets, default_unit) -> list[dict]:
     return out
 
 
+def _plan_insert_row(doc, tbl, item, c, t, ci, sheets, default_unit):
+    """틀에 없는 행(cells[].insert)을 기준 행 아래에 추가하는 계획을 item 에 채운다. 금액이 0 이면 추가하지 않는다."""
+    where = ';'.join(x for x in (t.get('where', ''), c.get('where', '')) if x)
+    unit = c.get('unit', t.get('unit', default_unit)) or 1
+    item['raw'] = evaluate(sheets, item['sheet'], c['expr'], where, unit if c.get('round_rows') else None)
+    item['new'] = fmt_amount(item['raw'] / unit, int(c.get('decimals', t.get('decimals', 0))))
+    if not parse_amount(item['new']):
+        item.update(status='ok', message='틀에 없는 줄 — 금액이 없어 추가하지 않음')
+        return
+    base = next((x for x in (tbl.find_row(lab.strip()) for lab in c['insert'].split('|')) if x is not None), None)
+    if base is None:
+        raise KeyError('행 을(를) 찾지 못함 (추가할 자리도 없음)')
+    ri = tbl.rows.index(base)
+    a, b = tbl.row_spans[ri]
+    near = ri if ri + 1 < len(tbl.row_spans) else ri - 1          # 줄 사이 공백은 이웃 줄에서
+    sep = doc.text[tbl.row_spans[near][1]:tbl.row_spans[near + 1][0]]
+    label = str(c['row']).split('|')[0].strip()
+    content = {0: _html.escape(label, quote=False), ci: item['new']}
+    cols = iter([x.col for x in base])
+    row = re.sub(r'(<T[DE][^>]*>)(.*?)(</T[DE]>)',
+                 lambda m: m.group(1) + content.get(next(cols), '-') + m.group(3), doc.raw_span(a, b), flags=re.S)
+    item.update(status='changed', message='틀 DSD 에 없는 줄 — 추가합니다 (전기는 -)',
+                _insert=(b, sep + re.sub(r'ACODE="[^"]*"', 'ACODE=""', row)))
+
+
 def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
     """칸별 결과 목록. status: ok(같음) / changed(바뀜) / error."""
     out = []
@@ -399,6 +427,12 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
             if r is not None and '|' in str(c['row']):
                 item['row'] = next((x.text for x in r if x.col == 0), item['row'])   # 실제로 찾은 행 문구
             ci = tbl.find_col(c['col'])
+            if r is None and ci is not None and c.get('insert'):
+                try:
+                    _plan_insert_row(doc, tbl, item, c, t, ci, sheets, default_unit)
+                except Exception as e:  # noqa: BLE001 — 사용자에게 사유 표시
+                    item['message'] = str(e)
+                continue
             if r is None or ci is None:
                 item['message'] = ('행' if r is None else '열') + ' 을(를) 찾지 못함'
                 continue
@@ -441,6 +475,12 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
             planned[id(cell)] = item
             old_v, new_v = parse_amount(item['old']), parse_amount(item['new'])
             item['status'] = 'ok' if old_v is not None and new_v is not None and old_v == new_v else 'changed'
+            lab = next((x for x in r if x.col == 0), None)
+            want = str(c['row']).split('|')[0].strip()
+            if c.get('rename') and lab is not None and norm(lab.text) != norm(want):
+                item['_rename'] = (lab, want)
+                item['status'] = 'changed'
+                item['message'] = f'줄 이름도 바꿉니다: {lab.text.strip()} → {want}'
     out += plan_sentences(doc, sheets, mapping.get('sentences') or [], bool(mapping.get('_carry')),
                           mapping.get('_fs'))
     return out
