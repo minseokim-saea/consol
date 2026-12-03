@@ -2926,27 +2926,47 @@ def extract_tx_loss_carryforward_maturity(file_path, sheet_name='TX',
 L2_MATURITY_ACCOUNTS = ('차입금', '사채', '미지급금', '미지급비용', '보증금')
 
 
-def l2_maturity_account_totals(rows):
-    """만기 분석 상세 행 → 대주구분(제3자 → 연결범위회사 → 그 밖)·계정별 KRW 합계, 마지막은 전체.
-    반환: [{'group', 'account', 'sub': 소계 줄 여부, 'krw_within_1y', …, 'krw_total'}]"""
+# 제3자 1년 미만 금액을 연결 재무상태표의 유동 금액으로 맞추는 계정
+L2_MATURITY_FS_ACCOUNTS = ('미지급금', '미지급비용')
+
+
+def l2_maturity_account_totals(rows, fs=None, fs_error=None):
+    """만기 분석 상세 행 → 제3자 / 연결범위회사 / 전체 · 계정별 KRW 합계.
+      전체 = 패키지 합, 제3자 = 패키지 합 (fs 에 있는 계정의 1년 미만은 재무상태표 금액), 연결범위회사 = 전체 − 제3자.
+    반환: ([{'group', 'account', 'sub': 소계 줄 여부, 'krw_within_1y', …, 'krw_total'}], [설명 문구])"""
+    if not rows:
+        return [], []
+    fs = fs or {}
     keys = ['krw_within_1y', 'krw_within_2y', 'krw_within_5y', 'krw_over_5y', 'krw_total']
     order = {a: i for i, a in enumerate(L2_MATURITY_ACCOUNTS)}
-    g_order = {'제3자': 0, '연결범위회사': 1}
-
-    def group_of(r):
-        return r.get('creditor_type') or '(대주구분 없음)'
-
-    def block(name, part):
-        accts = sorted({r['account'] for r in part}, key=lambda x: (order.get(x, len(order)), x))
-        out = [{'group': name, 'account': a or '(계정명 없음)', 'sub': False,
-                **{k: sum(r[k] for r in part if r['account'] == a) for k in keys}} for a in accts]
-        return out + [{'group': name, 'account': '합계' if name == '전체' else '소계', 'sub': True,
-                       **{k: sum(r[k] for r in part) for k in keys}}]
-
+    accts = sorted({r['account'] for r in rows} | set(fs), key=lambda x: (order.get(x, len(order)), x))
+    blocks = {'제3자': {}, '연결범위회사': {}, '전체': {}}
+    notes, warns = [], []
+    for a in accts:
+        mine = [r for r in rows if r['account'] == a]
+        tot = {k: sum(r[k] for r in mine) for k in keys}
+        third = {k: sum(r[k] for r in mine if r.get('creditor_type') == '제3자') for k in keys}
+        if a in fs:
+            diff = fs[a] - third['krw_within_1y']
+            notes.append(f"{a}: 재무상태표 {fs[a]:,.0f} (패키지 제3자 {third['krw_within_1y']:,.0f}, 차이 {diff:,.0f})")
+            third['krw_within_1y'] += diff
+            third['krw_total'] += diff
+        rel = {k: tot[k] - third[k] for k in keys}
+        rel = {k: 0.0 if abs(v) < 0.5 else v for k, v in rel.items()}
+        if any(v < 0 for v in rel.values()):
+            warns.append(f'※ {a}: 제3자 금액이 전체보다 커서 연결범위회사가 음수입니다 — 패키지 입력을 확인하세요.')
+        blocks['제3자'][a], blocks['연결범위회사'][a], blocks['전체'][a] = third, rel, tot
     out = []
-    for g in sorted({group_of(r) for r in rows}, key=lambda x: (g_order.get(x, 2), x)):
-        out += block(g, [r for r in rows if group_of(r) == g])
-    return out + block('전체', rows) if rows else []
+    for g, data in blocks.items():
+        out += [{'group': g, 'account': a or '(계정명 없음)', 'sub': False, **v}
+                for a, v in data.items() if any(abs(x) >= 0.5 for x in v.values())]
+        out.append({'group': g, 'account': '합계' if g == '전체' else '소계', 'sub': True,
+                    **{k: sum(v[k] for v in data.values()) for k in keys}})
+    if fs:
+        notes.insert(0, '제3자 1년 미만 미지급금·미지급비용 = 글로벌세아 연결 재무상태표의 유동 금액, 연결범위회사 = 전체 − 제3자')
+    if fs_error:
+        warns.append(f'※ 재무상태표 금액을 가져오지 못해 제3자를 패키지 금액 그대로 두었습니다: {fs_error}')
+    return out, notes + warns
 
 
 def _write_maturity_accounts(ws, r, c, agg_data, intervals):
@@ -2963,6 +2983,9 @@ def _write_maturity_accounts(ws, r, c, agg_data, intervals):
                 cell.fill = _XL_TOTAL_FILL
             if k.startswith('krw_'):
                 cell.number_format = _XL_NUM_FMT
+    for note in agg_data.get('account_notes') or []:
+        r += 1
+        ws.cell(r, c, note).font = _XL_DATA
     return r + 1
 
 
@@ -7525,7 +7548,7 @@ def build_all_in_one_excel(year, all_aggs, output_path):
         col_defs.append(('Spot', 10, 'spot', 'rate'))
         for k, lbl in zip(interval_keys, interval_lbls):
             col_defs.append((f'{lbl}(KRW)', 18, f'krw_{k}', 'num'))
-        n_acct = len(agg.get('account_totals') or [])
+        n_acct = len(agg.get('account_totals') or []) + len(agg.get('account_notes') or [])
         ws = _aio_write_section(wb, sheet, 'L2 3. 부채성 금융상품 만기 분석',
             [('결산기간', agg.get('year'), 'text'),
              ('스캔 회사 수', agg.get('scanned') or 0, 'int'),

@@ -68,6 +68,7 @@ from note_aggregate import (
     extract_l2_long_term_borrowings, build_l2_long_term_borrowings_excel,
     extract_l2_debentures, build_l2_debentures_excel,
     extract_l2_maturity_analysis, build_l2_maturity_excel, l2_maturity_account_totals,
+    L2_MATURITY_FS_ACCOUNTS,
     extract_l3_severance_provision, build_l3_severance_excel,
     extract_l3_pension_funds_movement, build_l3_pension_movement_excel,
     extract_l3_pension_breakdown, build_l3_pension_breakdown_excel,
@@ -6333,6 +6334,30 @@ def admin_note_aggregate_l2_debentures():
     return jsonify(agg)
 
 
+def _l2_maturity_fs(year):
+    """만기 분석 합계표의 제3자 1년 미만 금액으로 쓸 글로벌세아 보고용 재무상태표 유동 미지급금·미지급비용 (원).
+    반환: ({계정: 금액}, 오류 문구 또는 None)"""
+    try:
+        g = next((g for g in consol_list_groups() if (g.get('name') or '').strip() == MGMT_GROUP_NAME), None)
+        if not g:
+            raise RuntimeError(f"'{MGMT_GROUP_NAME}' 연결그룹을 찾을 수 없습니다.")
+        ctx, pp, pctx, pm = _report_prepare_ctx(g['id'], year)
+        if not (ctx.get('files') or []):
+            raise RuntimeError(f'{year} 연결 자료가 없습니다.')
+        rows = _compute_report_fs(g['id'], year, 'BS', ctx=ctx, prior_period=pp,
+                                  prior_ctx=pctx, prior_mode=pm)['rows']
+        fs = {}
+        for name in L2_MATURITY_FS_ACCOUNTS:
+            r = next((r for r in rows if r.get('kind') == 'detail' and (r.get('name') or '').strip() == name), None)
+            if r is None:
+                raise RuntimeError(f"재무상태표에서 '{name}' 줄을 찾을 수 없습니다.")
+            fs[name] = float(r.get('cur') or 0)
+        return fs, None
+    except Exception as e:  # noqa: BLE001
+        print(f'[주석합산 L2-3] 재무상태표 금액 실패: {e}', flush=True)
+        return {}, str(e)
+
+
 @app.route('/admin/note-aggregate/l2-maturity-analysis')
 @require_permission('note.aggregate')
 def admin_note_aggregate_l2_maturity():
@@ -6407,6 +6432,8 @@ def admin_note_aggregate_l2_maturity():
     rows_out.sort(key=lambda r: (r['company'] or '', r['account'] or '',
                                  r['creditor_type'] or ''))
     errors = [r for r in per_company if r.get('error') or not r.get('sheet_found')]
+    fs, fs_error = _l2_maturity_fs(year) if rows_out else ({}, None)
+    account_totals, account_notes = l2_maturity_account_totals(rows_out, fs, fs_error)
     agg = {
         'year': year, 'scanned': len(per_company),
         'with_data_count': with_data_count,
@@ -6416,7 +6443,8 @@ def admin_note_aggregate_l2_maturity():
         'krw_within_5y': totals_krw['within_5y'],
         'krw_over_5y':   totals_krw['over_5y'],
         'krw_total':     totals_krw['total'],
-        'account_totals': l2_maturity_account_totals(rows_out),
+        'account_totals': account_totals,
+        'account_notes': account_notes,
         'total_by_currency': by_cur,
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'L2 시트 없음'} for r in errors],

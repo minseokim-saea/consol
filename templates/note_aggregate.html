@@ -2459,6 +2459,9 @@ function renderL2Maturity(data) {
           </tbody>
         </table>
       </div>
+      ${(data.account_notes || []).length ? `<div class="px-3 py-2 small text-muted">
+        ${data.account_notes.map(n => `<div${n.startsWith('※') ? ' class="text-danger"' : ''}>${escHtml(n)}</div>`).join('')}
+      </div>` : ''}
     </div>`;
 
   if (!rows.length) {
