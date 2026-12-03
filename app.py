@@ -4943,6 +4943,17 @@ def _cash_code_finals(ctx, period, codes):
 
 # 주석 8.4 감가상각비 합계 = 현금정산표 감가상각비(4300301·5300301) 최종값 합
 DEP84_CASH_CODES = ('4300301', '5300301')
+DEP84_SGA_LESS_CODE = '4300304'                  # 투자부동산상각비 (판관비)
+
+
+def _dep84_sga_less(ctx):
+    """연결정산표의 투자부동산상각비(4300304) 최종값."""
+    return sum(float(r.get('final') or 0) for r in ctx['result']['rows']
+               if str(r.get('code') or '').strip() == DEP84_SGA_LESS_CODE)
+
+
+# 주석 9.2 무형자산상각액 합계 = 현금정산표 무형자산상각비
+AMORT92_CASH_CODES = ('4300302', '5300302')
 
 
 def _a3_pl_attach_cash_dep(agg, year):
@@ -9857,13 +9868,18 @@ def dsd_report_preview():
                 fs_rows['IPROLL'] = ({c['cat']: c.get('adjusted_krw') or {} for c in ipr.get('consol_adj_cats') or []}
                                      or {cat: next((c for c in ipr.get('cat_totals') or [] if c.get('label') == lbl), {})
                                          for cat, lbl in A3_IP_ROLL_CATS})
-                # 주석 8.4 감가상각비 계정과목별 — 합계 = 보고 그룹 현금정산표 4300301+5300301,
-                #   판관비 = 손익계산서 감가상각비, 제조원가 = 합계 − 판관비 (dsd_fs.plan_dep_by_account)
+                # 주석 8.4 감가상각비 · 9.2 무형자산상각액 계정과목별 — 합계 = 보고 그룹 현금정산표 최종값,
+                #   판관비 = 손익계산서 상각비, 제조원가 = 합계 − 판관비 (dsd_fs.plan_dep_by_account)
+                dep_codes = {'DEP84': DEP84_CASH_CODES, 'AMORT92': AMORT92_CASH_CODES}
                 try:
-                    bc = _cash_code_finals(ctx, period, DEP84_CASH_CODES)
-                    fs_rows['DEP84'] = {'total': sum(bc.values()), 'by_code': bc}
+                    bc = _cash_code_finals(ctx, period, sum(dep_codes.values(), ()))
+                    for k, codes in dep_codes.items():
+                        fs_rows[k] = {'total': sum(bc[x] for x in codes), 'by_code': {x: bc[x] for x in codes}}
+                    # 손익계산서 '감가상각비' 줄에는 투자부동산상각비(4300304)가 합쳐져 있어 8.4 판관비에서 뺀다
+                    fs_rows['DEP84']['sga_less'] = _dep84_sga_less(ctx)
                 except Exception as e:  # noqa: BLE001
-                    fs_rows['DEP84'] = {'error': f'현금정산표 감가상각비 계산 실패: {e}'}
+                    for k in dep_codes:
+                        fs_rows[k] = {'error': f'현금정산표 상각비 계산 실패: {e}'}
                 # 주석 8.1 유형자산 변동 — 주석합산 F1 순액 변동표 '수기조정 후'
                 # 주석 9.1 무형자산 변동 — 주석합산 F2 순액 변동표 '수기조정 후'
                 for fk, ak in (('PPEROLL', 'f1_ppe'), ('INTROLL', 'f2_intangible')):
