@@ -441,15 +441,30 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
             planned[id(cell)] = item
             old_v, new_v = parse_amount(item['old']), parse_amount(item['new'])
             item['status'] = 'ok' if old_v is not None and new_v is not None and old_v == new_v else 'changed'
-    out += plan_sentences(doc, sheets, mapping.get('sentences') or [], bool(mapping.get('_carry')))
+    out += plan_sentences(doc, sheets, mapping.get('sentences') or [], bool(mapping.get('_carry')),
+                          mapping.get('_fs'))
     return out
 
 
-def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool = False) -> list[dict]:
+def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool = False,
+                   fs: dict | None = None) -> list[dict]:
     """sentences[] — 문단 속 숫자를 주석합산 값으로 바꾼다 (위 설명 참고).
     DSD 원문에서 text 를 찾되 글자 사이 공백·줄바꿈·태그는 무시한다.
     숫자 자리: {N} = 당기 (sheet·expr 값), {P} = 전기 — carry(틀이 작년 DSD)면 틀의 {N} 숫자를 옮기고,
-    아니면(같은 해 틀) 그대로 둔다."""
+    아니면(같은 해 틀) 그대로 둔다.
+    당기 값은 sheet·expr 대신 sys(보고용 재무제표 줄 ['BS:줄이름', …] 의 합)로 줄 수 있다. over 가 있으면 그 합으로 나눈 비율."""
+    def fs_value(c):
+        from dsd_fs import _sys_value
+        if not fs:
+            raise ValueError('재무제표를 채우지 않아 당기 숫자는 그대로 — 직접 확인')
+        try:
+            v = sum(_sys_value(fs, x) for x in c['sys'])
+            return v / sum(_sys_value(fs, x) for x in c['over']) if c.get('over') else v
+        except KeyError as e:
+            raise ValueError(str(e.args[0])) from e
+        except ZeroDivisionError as e:
+            raise ValueError('나눌 금액이 0') from e
+
     out = []
     gap = r'(?:\s|&nbsp;|<[^>]*>)*'
     lit = lambda x: gap.join(re.escape(ch) for ch in re.sub(r'\s+', '', x))
@@ -458,7 +473,9 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
         slots = [x[1] for x in parts if x in ('{N}', '{P}')]
         base = dict(table_id=c.get('id', ''), table_name=c.get('name', ''), col='숫자',
                     old='', new='', raw=None, status='error', message=c.get('message', ''), review=bool(c.get('review')),
-                    sheet=c.get('sheet', ''), expr=c.get('expr', ''),
+                    sheet='보고용 재무제표' if c.get('sys') else c.get('sheet', ''),
+                    expr=' + '.join(c['sys']) + (' ÷ ' + ' + '.join(c['over']) if c.get('over') else '')
+                    if c.get('sys') else c.get('expr', ''),
                     row=re.sub(r'\s+', ' ', c['text'].replace('{N}', '□').replace('{P}', '■')))
         items = [dict(base, col='당기' if k == 'N' else '전기') if len(slots) > 1 else dict(base)
                  for k in slots]
@@ -478,7 +495,7 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
             it['old'] = m.group(n + 1)
             if k == 'N':
                 try:
-                    raw = evaluate(sheets, c.get('sheet', ''), c['expr'])
+                    raw = fs_value(c) if c.get('sys') else evaluate(sheets, c.get('sheet', ''), c['expr'])
                 except Exception as e:  # noqa: BLE001
                     it['message'] = str(e)
                     continue

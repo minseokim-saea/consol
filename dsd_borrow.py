@@ -2,13 +2,14 @@
 
 collect()         : 연결정산표·주석합산 L1/L2·연결조정분개에서 값 묶음을 만든다 (원)
 plan_borrowings() : 값 묶음으로 DSD 표의 칸을 채울 계획을 만든다
+plan_maturity()   : 부채성 금융상품 만기분석 (당기) 표 — 주석합산 L2 만기분석 합계표의 제3자 금액
 """
 from __future__ import annotations
 
 import re
 
 from dsd_engine import DSDDocument, fmt_amount, parse_amount
-from dsd_fs import _lab_key, _ppe_item, _unit_of, html_escape
+from dsd_fs import _lab_key, _ppe_item, _sys_value, _unit_of, html_escape
 
 # 단기차입금 — 연결정산표 계정
 SHORT_CODES = {'trade': '2100202', 'usance': '2100203', 'general': '2100204', 'material': '2100205'}
@@ -262,4 +263,81 @@ def _delete_rows(doc, t, base, mine, empty, gcell, span, rows_idx) -> list[dict]
     for x in dead[len(lead):]:
         i = rows_idx[id(x[0])]
         out.append(item([x], t.row_spans[i - 1][1], t.row_spans[i][1]))
+    return out
+
+
+# ── 부채성 금융상품 만기분석 ────────────────────────────────
+def plan_maturity(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
+    """(당기) 표를 채운다. (전기) 표는 이월이 표째로 옮긴다.
+    report['MATURITY'] = {'rows': 제3자 계정별 [{account, krw_within_1y, …}], 'errors': [...]}
+      rows    : {DSD 행: 합계표 계정} — 제3자 만기 구간별 금액
+      fs_rows : {DSD 행: 'BS:줄이름'} — 합계표에 없는 계정, 재무상태표 유동 금액을 첫 구간에
+      그 밖의 행(지급보증충당부채 등) : 출처가 없어, 틀이 작년 DSD 면 빈칸으로 두고 직접 쓴다
+    합계 열 = 천원으로 반올림한 구간들의 합."""
+    data, carry = report['MATURITY'], bool(report.get('_carry'))
+    base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''), 'review': False,
+            'sheet': '주석합산 L2 만기분석 합계 (제3자)', 'message': ''}
+
+    def err(msg, row=''):
+        return dict(base, row=row, col='', old='', new='', raw=None, status='error', expr='', message=msg)
+
+    t = doc.find_table(conf['anchor'], 1, conf.get('caption', ''))
+    heads = t.col_headers() if t is not None else {}
+    by = {_lab_key(h): c for c, h in heads.items() if c}
+    cols = [(by.get(_lab_key(h)), k) for h, k in conf['cols'].items()]
+    tot = by.get(_lab_key(conf['total']))
+    if t is None or tot is None or any(c is None for c, _k in cols):
+        return [err('DSD 에서 만기분석 (당기) 표 또는 만기 구간 열을 찾지 못함')]
+    unit = _unit_of(t)
+    out = [err(e) for e in data.get('errors') or []]
+    vals = {r['account']: r for r in data.get('rows') or []}
+    # 주석 시트가 덜 들어온 기간 — 차입금·사채가 연결정산표와 크게(10% 초과) 다르면 패키지에서 오는 줄은 채우지 않는다
+    A = (report.get('BORROW') or {}).get('amounts') or {}
+    book = {'차입금': ('trade', 'usance', 'general', 'material', 'lt_cur', 'lt_non'), '사채': ('bond_cur', 'bond_non')}
+    skip = {}
+    for acct, keys in book.items():
+        b, v = sum(A.get(k) or 0 for k in keys), float((vals.get(acct) or {}).get('krw_total') or 0)
+        if A and abs(v - b) > 0.1 * abs(b):
+            skip[acct] = f'L2 만기분석 제3자 합계가 연결정산표와 {v - b:,.0f}원 달라 채우지 않음 — 직접 입력'
+    if skip:                                              # 나머지 계정도 일부 회사 금액뿐이다
+        skip = {a: skip.get(a) or '주석 L2 만기분석이 덜 들어온 기간이라 채우지 않음 — 직접 입력'
+                for a in conf['rows'].values()}
+    rows = {_lab_key(k): v for k, v in conf['rows'].items()}
+    fs_rows = {_lab_key(k): v for k, v in (conf.get('fs_rows') or {}).items()}
+    seen = set()
+    for r in t.body_rows():
+        lab = next((c.text.strip() for c in r if c.col == 0), '')
+        k, why, v, b, expr = _lab_key(lab), '', None, base, ''
+        if not lab:
+            continue
+        seen.add(k)
+        if k in rows:
+            why = skip.get(rows[k], '') if vals else 'L2 만기분석 자료가 없어 채우지 않음 — 직접 입력'
+            v, expr = vals.get(rows[k]) or {}, f'제3자 {rows[k]}'
+        elif k in fs_rows:
+            b, expr = dict(base, sheet='보고용 재무제표'), fs_rows[k]
+            try:
+                v = {cols[0][1]: _sys_value(report, fs_rows[k])}
+            except KeyError as e:
+                why = str(e.args[0])
+        else:
+            why = '시스템에 출처가 없는 줄 — 직접 입력'
+        if why:
+            out.append(err(why, lab))
+            for c in ([c for c, _k in cols] + [tot]) if carry else []:
+                cell = t.cell_at(r, c)
+                if cell is not None:
+                    out.append(dict(b, row=lab, col=heads[c], old=cell.text, new='', raw=None, sheet='',
+                                    expr='빈칸 — 직접 입력', dsd_table=t.index, _cell=cell, _text=True,
+                                    status='ok' if not cell.text.strip() else 'changed'))
+            continue
+        total = 0
+        for c, key in cols:
+            raw = float(v.get(key) or 0)
+            n = int(abs(raw) / unit + 0.5) * (1 if raw >= 0 else -1)
+            total += n
+            out.append(_ppe_item(b, t, r, c, heads, lab, n, raw, expr))
+        out.append(_ppe_item(b, t, r, tot, heads, lab, total, total * unit, '만기 구간의 합'))
+    out += [err('틀에 줄이 없어 채우지 못함 — 직접 입력', k) for k, a in conf['rows'].items()
+            if _lab_key(k) not in seen and abs(float((vals.get(a) or {}).get('krw_total') or 0)) >= unit]
     return out

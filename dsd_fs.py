@@ -190,6 +190,9 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
     if mapping.get('borrowings') and report.get('BORROW') is not None:      # 10.1 차입금
         import dsd_borrow
         out += dsd_borrow.plan_borrowings(doc, report['BORROW'], mapping['borrowings'], bool(report.get('_carry')))
+    if mapping.get('maturity') and report.get('MATURITY') is not None:      # 부채성 금융상품 만기분석
+        import dsd_borrow
+        out += dsd_borrow.plan_maturity(doc, report, mapping['maturity'])
     return out
 
 

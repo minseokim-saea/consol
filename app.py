@@ -9969,6 +9969,7 @@ def _dsd_prepare(doc, period, notes_path, fs_rows, do_roll):
     mapping['_group_companies'] = [c.get('name') for c in (_load_company_master().get('companies') or [])]
     # 틀이 작년(이전 연도) DSD 면 문장 속 전기 숫자({P}) = 틀의 당기 숫자 — 이월 체크와 무관
     mapping['_carry'] = bool(tyear) and tyear < int(period[:4])
+    mapping['_fs'] = fs_rows                             # 문장 속 숫자 중 재무제표에서 오는 것
     results = dsd_builder.plan(doc, dsd_builder.NoteSheets(notes_path), mapping)
     if fs_rows:
         results += dsd_fs.plan_fs(doc, dict(fs_rows, _carry=mapping['_carry']))
@@ -10081,6 +10082,11 @@ def dsd_report_preview():
                 except Exception as e:  # noqa: BLE001
                     traceback.print_exc()
                     fs_rows['BORROW'] = {'error': f'차입금 자료 계산 실패: {e}'}
+                # 부채성 금융상품 만기분석 — 주석합산 L2 만기분석 합계표의 제3자
+                mat = all_aggs.get('l2_maturity') or {}
+                fs_rows['MATURITY'] = {
+                    'rows': [r for r in mat.get('account_totals') or [] if r['group'] == '제3자' and not r['sub']],
+                    'errors': [x.lstrip('※ ') for x in mat.get('account_notes') or [] if x.startswith('※')]}
                 # 주석 9.3 영업권 — 주석합산 F2 영업권 명세 '수기조정 후'
                 gw = all_aggs.get('f2_goodwill') or {}
                 fs_rows['GOODWILL'] = {
