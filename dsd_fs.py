@@ -177,8 +177,10 @@ def plan_fs(doc: DSDDocument, report: dict, mapping: dict | None = None) -> list
         out += plan_afs_roll(doc, report, mapping['afs_roll'])
     if report.get('IPROLL') and mapping.get('ip_roll'):
         out += plan_ip_roll(doc, report, mapping['ip_roll'])
-    if report.get('PPEROLL') and mapping.get('ppe_roll'):
-        out += plan_ppe_roll(doc, report, mapping['ppe_roll'])
+    for key in ('ppe_roll', 'intangible_roll'):          # 8.1 유형자산 / 9.1 무형자산
+        conf = mapping.get(key)
+        if conf and report.get(conf.get('report', 'PPEROLL')):
+            out += plan_ppe_roll(doc, report, conf)
     if report.get('DEP84') and mapping.get('dep_by_account'):
         out += plan_dep_by_account(doc, report, mapping['dep_by_account'])
     return out
@@ -238,18 +240,19 @@ def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict
 
 
 def plan_ppe_roll(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
-    """주석 '유형자산 변동내역' (당기) 표 — 주석합산 F1 순액 변동표의 '수기조정 후' 금액(원).
-    report['PPEROLL'] = {줄 키: {land|building|machinery|other|total: 원}}
+    """주석 '유형자산 변동내역'·'무형자산 변동내역' (당기) 표 — 주석합산 F1·F2 순액 변동표의 '수기조정 후' 금액(원).
+    report[conf['report']] = {줄 키: {자산 구분 키|total: 원}}
 
-    conf (dsd_fs_mapping.json ppe_roll):
+    conf (dsd_fs_mapping.json ppe_roll · intangible_roll):
+      report : 값 묶음 이름 (기본 'PPEROLL'), sheet : 미리보기에 보일 출처
       rows : {줄 키: DSD 행 문구 ('|' 로 대안, 공백·(*) 무시)}
       cols : {DSD 열 머리글: 자산 구분 키}  — 'total' 열은 같은 행 다른 열의 합
       plug : 단수차이·틀에 없는 줄 금액을 넣는 줄 키 (기본 'others' = 기타(*))
     열마다 기초 + 변동 = 기말 이 표 단위로 맞도록 plug 줄 = 기말 − 기초 − 다른 변동 줄."""
-    roll = report.get('PPEROLL') or {}
+    roll = report.get(conf.get('report', 'PPEROLL')) or {}
     t = doc.find_table(conf['anchor'], int(conf.get('nth', 1)), conf.get('caption', ''))
     base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''),
-            'sheet': '주석합산 F1 순액 변동표 (수기조정 후)', 'review': False}
+            'sheet': conf.get('sheet', '주석합산 F1 순액 변동표 (수기조정 후)'), 'review': False}
     if t is None:
         return [dict(base, row='', col='', old='', new='', raw=None, status='error',
                      expr='', message='DSD 에서 표를 찾지 못함')]

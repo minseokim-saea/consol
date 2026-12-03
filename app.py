@@ -9865,8 +9865,10 @@ def dsd_report_preview():
                 except Exception as e:  # noqa: BLE001
                     fs_rows['DEP84'] = {'error': f'현금정산표 감가상각비 계산 실패: {e}'}
                 # 주석 8.1 유형자산 변동 — 주석합산 F1 순액 변동표 '수기조정 후'
-                fs_rows['PPEROLL'] = {r['key']: r.get('values') or {}
-                                      for r in ((all_aggs.get('f1_ppe') or {}).get('net_table') or {}).get('rows') or []}
+                # 주석 9.1 무형자산 변동 — 주석합산 F2 순액 변동표 '수기조정 후'
+                for fk, ak in (('PPEROLL', 'f1_ppe'), ('INTROLL', 'f2_intangible')):
+                    fs_rows[fk] = {r['key']: r.get('values') or {}
+                                   for r in ((all_aggs.get(ak) or {}).get('net_table') or {}).get('rows') or []}
                 fs_path.write_text(json.dumps(fs_rows, ensure_ascii=False, default=str),
                                    encoding='utf-8')
         roll, pinfo, results = _dsd_prepare(doc, period, notes_path, fs_rows,

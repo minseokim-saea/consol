@@ -103,6 +103,22 @@
     "cols": {"토지": "land", "건물": "building", "기계장치": "machinery", "기타": "other", "합계": "total"},
     "plug": "others"
   },
+  "intangible_roll": {
+    "id": "9.1", "name": "무형자산 변동내역", "anchor": "당기 및 전기의 무형자산 변동내역", "caption": "(당기)",
+    "report": "INTROLL", "sheet": "주석합산 F2 순액 변동표 (수기조정 후)",
+    "rows": {
+      "beginning": "기초", "acquisition": "취득", "disposal": "처분", "impairment": "손상|손상 및 폐기",
+      "cip_transfer": "본계정대체", "depreciation": "상각|감가상각",
+      "business_combination": "사업결합에 의한 증가|사업결합에 의한 증가 등",
+      "held_for_sale": "매각예정자산으로 대체", "to_investment_property": "투자부동산으로 대체",
+      "others": "기타|기타(*)", "ending": "기말"
+    },
+    "var_keys": ["acquisition", "disposal", "impairment", "cip_transfer", "depreciation",
+                 "business_combination", "held_for_sale", "to_investment_property", "others"],
+    "cols": {"토지사용권": "land_use", "영업권": "goodwill", "고객관계가치": "customer",
+             "컴퓨터SOFTWARE": "software", "기타무형자산": "other", "합계": "total"},
+    "plug": "others"
+  },
   "dep_by_account": {
     "id": "8.4", "name": "감가상각비 계정과목별 금액", "anchor": "감가상각비가 포함되어 있는 계정과목별 금액",
     "col": "당기", "sga_ref": "PL:감가상각비",
