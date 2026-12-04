@@ -4960,6 +4960,49 @@ def _dep84_sga_less(ctx):
 AMORT92_CASH_CODES = ('4300302', '5300302')
 
 
+# 주석 11.3 퇴직급여에서 빼는 IFRS 적용회사 (확정급여채무는 12번 주석) — 태림·쌍용 연결그룹 전체와 인디에프
+RET113_GROUPS, RET113_COMPANIES = ('태림', '쌍용'), ('인디에프',)
+RET113_CASH_CODES, RET113_SGA_CODE = ('4300104', '5200104'), '4300104'
+
+
+def _ret113_ifrs(ctx, period):
+    """IFRS 적용회사의 퇴직급여 — {'total': 현금정산표 합, 'sga': 판관비 합, 'by': {이름: [현금정산표, 판관비]}} (원).
+    그룹은 그 그룹의 연결 최종값, 회사는 소속 그룹 정산표의 회사 열."""
+    by, heads = {}, tuple(_norm_co(x) for x in RET113_COMPANIES)
+
+    def add(name, total, sga):
+        e = by.setdefault(name, [0.0, 0.0])
+        e[0] += total
+        e[1] += sga
+
+    def rows(c):
+        return [r for r in c['result']['rows'] if str(r.get('code') or '').strip() == RET113_SGA_CODE]
+
+    def walk(c):
+        for co in (c.get('agg') or {}).get('companies') or []:
+            name = co if isinstance(co, str) else co.get('company') or co.get('name') or ''
+            if _norm_co(name).startswith(heads):
+                cash = sum(float((r.get('companies') or {}).get(name) or 0)
+                           for sec in _make_cash_result(c, period).get('sections') or [] for r in sec.get('rows') or []
+                           if str(r.get('cf_code') or '').strip() in RET113_CASH_CODES)
+                add(name, cash, sum(float((r.get('companies') or {}).get(name) or 0) for r in rows(c)))
+        for ru in c.get('rollups') or []:
+            s = ru['sub_result']
+            gname = ((s.get('group') or {}).get('name') or '').strip()
+            if gname in RET113_GROUPS:
+                add(gname, sum(_cash_code_finals(s, period, RET113_CASH_CODES).values()),
+                    sum(float(r.get('final') or 0) for r in rows(s)))
+            else:
+                walk(s)
+
+    walk(ctx)
+    miss = [x for x in RET113_GROUPS if x not in by] + [
+        x for x in RET113_COMPANIES if not any(_norm_co(n).startswith(_norm_co(x)) for n in by)]
+    if miss:
+        raise RuntimeError(f"연결정산표에서 {', '.join(miss)} 자료를 찾지 못했습니다.")
+    return {'total': sum(v[0] for v in by.values()), 'sga': sum(v[1] for v in by.values()), 'by': by}
+
+
 # 주석 16 당기제품제조원가 = 계열사 패키지 당기총제조비용(5400000) 합 + 제품매출원가(4200102) 연결조정·내부거래
 COGS16_MFG, COGS16_COGS = '5400000', '4200102'
 COGS16_OTHER = ('4200104', '4200106')            # 공사·임대매출원가 — 제품매출원가 없이 이것만 있는 회사는 제외
@@ -10261,6 +10304,11 @@ def dsd_report_preview():
                 except Exception as e:  # noqa: BLE001
                     for k in dep_codes:
                         fs_rows[k] = {'error': f'현금정산표 상각비 계산 실패: {e}'}
+                # 주석 11.3 퇴직급여 — IFRS 적용회사 금액 (합계·판관비에서 뺀다)
+                try:
+                    fs_rows['RET113'] = _ret113_ifrs(ctx, period)
+                except Exception as e:  # noqa: BLE001
+                    fs_rows['RET113'] = {'error': f'IFRS 적용회사 퇴직급여 계산 실패: {e}'}
                 # 주석 16 매출원가 — 당기제품제조원가
                 try:
                     fs_rows['COGS16'] = _cogs16_mfg(ctx)

@@ -202,6 +202,7 @@ def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict
     """주석 '감가상각비(무형자산상각액)가 포함되어 있는 계정과목별 금액' 표의 당기 열.
       합계     = report[conf['report']]['total'] (현금정산표 최종값 — 8.4: 4300301+5300301, 9.2: 4300302+5300302)
                  conf['total_ref'] 가 있으면 그 재무제표 줄 (11.3: 'CF:퇴직급여')
+                 conf['less'] 가 있으면 report[less] 의 total·sga 를 합계·판관비에서 뺀다 (11.3: IFRS 적용회사)
       판관비   = conf['sga_ref'] 재무제표 줄 (기본 'PL:감가상각비') − report[...]['sga_less'] (투자부동산상각비)
       제조원가 = 합계 − 판관비 (표 단위로 반올림한 값끼리 빼서 세로 합을 맞춘다)
     conf: anchor, col(당기 열 머리글), rows {total|sga|mfg: 행 문구('|' 대안)}"""
@@ -213,9 +214,10 @@ def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict
     if t is None:
         return [dict(base, row='', col='', old='', new='', raw=None, status='error',
                      expr='', message='DSD 에서 표를 찾지 못함')]
-    if dep.get('error'):
+    less = (report.get(conf['less']) or {'error': '제외할 회사 자료가 없음 — 미리보기를 다시 실행하세요'}) if conf.get('less') else {}
+    if dep.get('error') or less.get('error'):
         return [dict(base, row='', col='', old='', new='', raw=None, status='error',
-                     expr='', message=dep['error'])]
+                     expr='', message=dep.get('error') or less['error'])]
     unit = _unit_of(t)
 
     def rnd(x):
@@ -236,8 +238,15 @@ def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict
     sga_less = float(dep.get('sga_less') or 0)           # 8.4: 손익계산서 줄에 섞인 투자부동산상각비
     sga_raw -= sga_less
     codes = ' + '.join(f'현금정산표 {c}' for c in (dep.get('by_code') or {}))
-    vals = {'total': (rnd(total_raw), total_raw, total_ref or codes or '현금정산표 감가상각비'),
-            'sga': (rnd(sga_raw), sga_raw, sga_ref + (' − 투자부동산상각비(4300304)' if sga_less else ''))}
+    total_raw -= float(less.get('total') or 0)
+    sga_raw -= float(less.get('sga') or 0)
+    tail = ' − IFRS 적용회사' if less else ''
+
+    def who(i):                                          # 뺀 회사별 금액
+        return 'IFRS 적용회사 제외: ' + ', '.join(f'{n} {fmt_amount(rnd(v[i]))}' for n, v in less['by'].items()) if less else ''
+
+    vals = {'total': (rnd(total_raw), total_raw, (total_ref or codes or '현금정산표 감가상각비') + tail),
+            'sga': (rnd(sga_raw), sga_raw, sga_ref + (' − 투자부동산상각비(4300304)' if sga_less else '') + tail)}
     vals['mfg'] = (vals['total'][0] - vals['sga'][0], total_raw - sga_raw, '합계 − 판매비와관리비')
     labs = {}
     for key, lab in (conf.get('rows') or {}).items():
@@ -250,8 +259,11 @@ def plan_dep_by_account(doc: DSDDocument, report: dict, conf: dict) -> list[dict
         if key not in vals:
             continue
         v, raw, expr = vals[key]
-        out.append(_ppe_item(dict(base, sheet='손익계산서' if key == 'sga' else base['sheet']),
-                             t, r, ci, t.col_headers(), lab, v, raw, expr))
+        it = _ppe_item(dict(base, sheet='손익계산서' if key == 'sga' else base['sheet']),
+                       t, r, ci, t.col_headers(), lab, v, raw, expr)
+        if less and key != 'mfg' and it['status'] != 'error':
+            it['message'] = ' · '.join(x for x in (it.get('message'), who(0 if key == 'total' else 1)) if x)
+        out.append(it)
     return out
 
 

@@ -124,7 +124,7 @@
   },
   "retirement_by_account": {
     "id": "11.3", "name": "퇴직급여 계정과목별 금액", "anchor": "퇴직급여액이 포함되어 있는 계정과목별 금액",
-    "col": "당기", "total_ref": "CF:퇴직급여", "sga_ref": "PL:퇴직급여",
+    "col": "당기", "total_ref": "CF:퇴직급여", "sga_ref": "PL:퇴직급여", "less": "RET113",
     "rows": {"mfg": "제조원가", "sga": "판매비와관리비|판매비와 관리비", "total": "합계"}
   },
   "cogs": {
