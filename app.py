@@ -82,7 +82,7 @@ from note_aggregate import (
     extract_tx_deferred_tax_changes, build_tx_deferred_tax_changes_excel,
     extract_tx_income_tax_breakdown, build_tx_income_tax_breakdown_excel,
     extract_tx_equity_deferred_tax, build_tx_equity_deferred_tax_excel,
-    extract_tx_reconciliation, build_tx_reconciliation_excel,
+    extract_tx_reconciliation, build_tx_reconciliation_excel, tx_reconciliation_adjust,
     extract_tx_unrecognized_temp_diff, build_tx_unrecognized_excel,
     extract_tx_loss_carryforward_maturity, build_tx_loss_maturity_excel,
 )
@@ -4991,6 +4991,72 @@ def _cogs16_mfg(ctx):
     return out
 
 
+def _tax18_adj(ctx):
+    """주석 18 법인세 — 하위 연결그룹까지 내려가며 단계별 연결조정·내부거래(차변−대변)를 더한다.
+    반환 {'dt': {'유동','비유동'} 이연법인세자산−부채 조정, 'cost': 법인세비용 조정, 'ebt': 세전이익 조정,
+          'pkg': {회사: [세전이익, 법인세비용, 이연법인세 순액]} 패키지 재무제표 값 — TX 시트와 비교용} (원)"""
+    out = {'dt': {'유동': 0.0, '비유동': 0.0}, 'cost': 0.0, 'ebt': 0.0, 'pkg': {}}
+
+    def walk(c):
+        sheets = (c.get('agg') or {}).get('sheets') or {}
+        for sheet, code, i, sign in (('PL_MF', '4700003', 0, 1), ('PL_MF', '4800001', 1, 1), ('BS', '1110505', 2, 1),
+                                     ('BS', '1240605', 2, 1), ('BS', '2100604', 2, -1), ('BS', '2200701', 2, -1)):
+            for co, v in (((sheets.get(sheet) or {}).get(code) or {}).get('by_company') or {}).items():
+                out['pkg'].setdefault(co, [0.0, 0.0, 0.0])[i] += sign * float(v or 0)
+        for r in c['result']['rows']:
+            code, name = str(r.get('code') or '').strip(), str(r.get('name') or '')
+            if code == '4700003':
+                out['ebt'] += float(r.get('final') or 0) - float(r.get('sum') or 0)
+            if r.get('kind') != 'detail':
+                continue
+            d = sum(s * float(r.get(k) or 0) for k, s in (('dr_adj', 1), ('cr_adj', -1), ('dr_int', 1), ('cr_int', -1)))
+            if code[:1] in ('1', '2') and '이연법인세' in name:
+                out['dt']['유동' if '유동성' in name and '비유동' not in name else '비유동'] += d
+            elif code == '4800001':
+                out['cost'] += d
+        for ru in c.get('rollups') or []:
+            walk(ru['sub_result'])
+
+    walk(ctx)
+    return out
+
+
+GUAR103_CODE = '2100709'               # 주석 10.3 지급보증충당부채 = 글로벌세아(개별) 유동성기타충당부채
+
+
+def _guar103(ctx):
+    """주석 10.3 지급보증충당부채 = 글로벌세아 개별 2100709 + 연결정산표 2100709 연결조정·내부거래(대변−차변).
+    금액이 다른 회사의 2100709 잔액과 똑같은 조정은 그 회사 몫(쌍용건설 → 금융보증충당부채 재분류 등)이라 뺀다.
+    반환 {'own', 'adj', 'skipped': [금액], 'amount'} (원)"""
+    by = (((((ctx.get('agg') or {}).get('sheets') or {}).get('BS') or {}).get(GUAR103_CODE) or {})
+          .get('by_company') or {})
+    if MGMT_GROUP_NAME not in by:
+        raise RuntimeError(f"'{MGMT_GROUP_NAME}' 개별 재무제표에 {GUAR103_CODE} 금액이 없습니다.")
+    own = float(by[MGMT_GROUP_NAME] or 0)
+
+    def balance(c):
+        return sum(float(r.get('final') or 0) for r in c['result']['rows']
+                   if str(r.get('code') or '').strip() == GUAR103_CODE)
+
+    others = [float(v or 0) for co, v in by.items() if co != MGMT_GROUP_NAME]
+    others += [balance(ru['sub_result']) for ru in ctx.get('rollups') or []]
+    adj = sum(s * float(r.get(k) or 0) for r in ctx['result']['rows']
+              if str(r.get('code') or '').strip() == GUAR103_CODE
+              for k, s in (('cr_adj', 1), ('cr_int', 1), ('dr_adj', -1), ('dr_int', -1)))
+    skipped = []
+    for e in (ctx.get('adjustment_entries') or []) + (ctx.get('intercompany_entries') or []):
+        for side, s in (('credit', 1), ('debit', -1)):
+            v = s * float(e.get(f'{side}_amt') or 0)
+            if str(e.get(f'{side}_code') or '').strip() != GUAR103_CODE or not v:
+                continue
+            hit = next((i for i, o in enumerate(others) if o and abs(v + o) < 1), None)
+            if hit is not None:
+                others.pop(hit)
+                skipped.append(v)
+    adj -= sum(skipped)
+    return {'own': own, 'adj': adj, 'skipped': skipped, 'amount': own + adj}
+
+
 def _a3_pl_attach_cash_dep(agg, year):
     """A3 1. 투자부동산 관련 손익 — 감가상각비 합계는 패키지 합이 아니라
     글로벌세아(MGMT_GROUP_NAME) 현금정산표의 투자부동산상각비(4300304·5300304) 최종값 합.
@@ -6366,18 +6432,22 @@ def admin_note_aggregate_l2_debentures():
     return jsonify(agg)
 
 
+def _mgmt_report_rows(year, stmt):
+    """글로벌세아 보고용 재무제표(BS/PL) 줄 목록 — 주석합산 합계를 재무제표에 맞출 때 쓴다."""
+    g = next((g for g in consol_list_groups() if (g.get('name') or '').strip() == MGMT_GROUP_NAME), None)
+    if not g:
+        raise RuntimeError(f"'{MGMT_GROUP_NAME}' 연결그룹을 찾을 수 없습니다.")
+    ctx, pp, pctx, pm = _report_prepare_ctx(g['id'], year)
+    if not (ctx.get('files') or []):
+        raise RuntimeError(f'{year} 연결 자료가 없습니다.')
+    return _compute_report_fs(g['id'], year, stmt, ctx=ctx, prior_period=pp, prior_ctx=pctx, prior_mode=pm)['rows']
+
+
 def _l2_maturity_fs(year):
     """만기 분석 합계표의 제3자 1년 미만 금액으로 쓸 글로벌세아 보고용 재무상태표 유동 미지급금·미지급비용 (원).
     반환: ({계정: 금액}, 오류 문구 또는 None)"""
     try:
-        g = next((g for g in consol_list_groups() if (g.get('name') or '').strip() == MGMT_GROUP_NAME), None)
-        if not g:
-            raise RuntimeError(f"'{MGMT_GROUP_NAME}' 연결그룹을 찾을 수 없습니다.")
-        ctx, pp, pctx, pm = _report_prepare_ctx(g['id'], year)
-        if not (ctx.get('files') or []):
-            raise RuntimeError(f'{year} 연결 자료가 없습니다.')
-        rows = _compute_report_fs(g['id'], year, 'BS', ctx=ctx, prior_period=pp,
-                                  prior_ctx=pctx, prior_mode=pm)['rows']
+        rows = _mgmt_report_rows(year, 'BS')
         fs = {}
         for name in L2_MATURITY_FS_ACCOUNTS:
             r = next((r for r in rows if r.get('kind') == 'detail' and (r.get('name') or '').strip() == name), None)
@@ -7813,6 +7883,24 @@ def admin_note_aggregate_tx_equity_deferred_tax():
     return jsonify(agg)
 
 
+TX4_PL_LINES = {'pretax_income': 'Ⅷ.법인세비용차감전순이익', 'total_expense': 'Ⅸ.법인세비용'}
+
+
+def _tx4_fs(year):
+    """TX 4 합계를 맞출 글로벌세아 연결 손익계산서 세전이익·법인세비용 (원). 반환: ({키: 금액}, 오류 문구 또는 None)"""
+    try:
+        rows, fs = _mgmt_report_rows(year, 'PL'), {}
+        for key, name in TX4_PL_LINES.items():
+            r = next((r for r in rows if (r.get('name') or '').replace(' ', '') == name), None)
+            if r is None:
+                raise RuntimeError(f"손익계산서에서 '{name}' 줄을 찾을 수 없습니다.")
+            fs[key] = float(r.get('cur') or 0)
+        return fs, None
+    except Exception as e:  # noqa: BLE001
+        print(f'[주석합산 TX-4] 손익계산서 금액 실패: {e}', flush=True)
+        return {}, str(e)
+
+
 @app.route('/admin/note-aggregate/tx-reconciliation')
 @require_permission('note.aggregate')
 def admin_note_aggregate_tx_reconciliation():
@@ -7895,6 +7983,9 @@ def admin_note_aggregate_tx_reconciliation():
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'TX 시트 없음'} for r in errors],
     }
+    if rows_out:                       # 합계 아래 조정·조정후 줄 (손익계산서에 맞춤)
+        r = tx_reconciliation_adjust(totals_krw, *_tx4_fs(year))
+        agg.update(adjust=r['adjust'], adjusted=r['adjusted'], adjust_notes=r['notes'])
     _attach_l4_excel(agg, year, build_tx_reconciliation_excel,
                      'TX_Reconciliation', 'TX-4')
     return jsonify(agg)
@@ -10126,6 +10217,16 @@ def dsd_report_preview():
                     fs_rows['COGS16'] = _cogs16_mfg(ctx)
                 except Exception as e:  # noqa: BLE001
                     fs_rows['COGS16'] = {'error': f'당기총제조비용 계산 실패: {e}'}
+                # 주석 10.3 지급보증충당부채 — 글로벌세아 개별 + 연결조정
+                try:
+                    fs_rows['GUAR103'] = _guar103(ctx)
+                except Exception as e:  # noqa: BLE001
+                    fs_rows['GUAR103'] = {'error': f'지급보증충당부채 계산 실패: {e}'}
+                # 주석 18 법인세비용 — 이연법인세·법인세비용 연결조정
+                try:
+                    fs_rows['TAX18'] = _tax18_adj(ctx)
+                except Exception as e:  # noqa: BLE001
+                    fs_rows['TAX18'] = {'error': f'법인세 연결조정 계산 실패: {e}'}
                 # 주석 8.1 유형자산 변동 — 주석합산 F1 순액 변동표 '수기조정 후'
                 # 주석 9.1 무형자산 변동 — 주석합산 F2 순액 변동표 '수기조정 후'
                 for fk, ak in (('PPEROLL', 'f1_ppe'), ('INTROLL', 'f2_intangible')):

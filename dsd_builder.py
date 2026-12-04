@@ -489,6 +489,9 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
     if mapping.get('pledged'):
         import dsd_pledge
         out += dsd_pledge.plan_pledged(doc, sheets, mapping['pledged'])
+    if mapping.get('tax'):                                                  # 18 법인세비용
+        import dsd_tax
+        out += dsd_tax.plan_tax(doc, sheets, mapping['tax'], mapping.get('_fs'), bool(mapping.get('_carry')), out)
     return out
 
 

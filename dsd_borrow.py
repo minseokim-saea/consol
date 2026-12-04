@@ -272,7 +272,8 @@ def plan_maturity(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
     report['MATURITY'] = {'rows': 제3자 계정별 [{account, krw_within_1y, …}], 'errors': [...]}
       rows    : {DSD 행: 합계표 계정} — 제3자 만기 구간별 금액
       fs_rows : {DSD 행: 'BS:줄이름'} — 합계표에 없는 계정, 재무상태표 유동 금액을 첫 구간에
-      그 밖의 행(지급보증충당부채 등) : 출처가 없어, 틀이 작년 DSD 면 빈칸으로 두고 직접 쓴다
+      guar_row: 지급보증충당부채 — report['GUAR103'] (글로벌세아 개별 2100709 + 연결조정) 전액을 첫 구간에
+      그 밖의 행 : 출처가 없어, 틀이 작년 DSD 면 빈칸으로 두고 직접 쓴다
     합계 열 = 천원으로 반올림한 구간들의 합."""
     data, carry = report['MATURITY'], bool(report.get('_carry'))
     base = {'table_id': conf.get('id', ''), 'table_name': conf.get('name', ''), 'review': False,
@@ -304,6 +305,7 @@ def plan_maturity(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
                 for a in conf['rows'].values()}
     rows = {_lab_key(k): v for k, v in conf['rows'].items()}
     fs_rows = {_lab_key(k): v for k, v in (conf.get('fs_rows') or {}).items()}
+    guar, g = _lab_key(conf.get('guar_row') or ''), report.get('GUAR103') or {}
     seen = set()
     for r in t.body_rows():
         lab = next((c.text.strip() for c in r if c.col == 0), '')
@@ -320,6 +322,14 @@ def plan_maturity(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
                 v = {cols[0][1]: _sys_value(report, fs_rows[k])}
             except KeyError as e:
                 why = str(e.args[0])
+        elif guar and k == guar:
+            if g.get('amount') is None:
+                why = (g.get('error') or '지급보증충당부채 자료가 없음') + ' — 직접 입력'
+            else:
+                v = {cols[0][1]: g['amount']}
+                expr = (f"글로벌세아 개별 2100709 {g['own']:,.0f} + 연결조정 {g['adj']:,.0f}"
+                        + (f" (다른 회사 몫 조정 {sum(g['skipped']):,.0f} 제외)" if g.get('skipped') else ''))
+                b = dict(base, sheet='연결정산표')
         else:
             why = '시스템에 출처가 없는 줄 — 직접 입력'
         if why:
@@ -340,4 +350,6 @@ def plan_maturity(doc: DSDDocument, report: dict, conf: dict) -> list[dict]:
         out.append(_ppe_item(b, t, r, tot, heads, lab, total, total * unit, '만기 구간의 합'))
     out += [err('틀에 줄이 없어 채우지 못함 — 직접 입력', k) for k, a in conf['rows'].items()
             if _lab_key(k) not in seen and abs(float((vals.get(a) or {}).get('krw_total') or 0)) >= unit]
+    if guar and guar not in seen and abs(float(g.get('amount') or 0)) >= unit:
+        out.append(err('틀에 줄이 없어 채우지 못함 — 직접 입력', conf['guar_row']))
     return out

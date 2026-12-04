@@ -2843,6 +2843,48 @@ def extract_tx_reconciliation(file_path, sheet_name='TX',
             'effective_rate': effective_rate, 'error': None}
 
 
+TX4_KEYS = ('pretax_income', 'tax_at_statutory', 'permanent_diff', 'tax_credit', 'additional_refund',
+            'unrecognized_change', 'total_expense')
+TX4_ADJ_RATE = 0.209                   # 조정분 적용세율 = 19% × 1.1 (지방소득세 포함)
+
+
+def tx_reconciliation_adjust(totals, fs=None, fs_error=None):
+    """TX 4 패키지 합계 → 손익계산서에 맞추는 조정 (원).
+      세전순이익·법인세비용 조정 = 손익계산서 − 패키지 합, 산출세액 조정 = 세전순이익 조정 × TX4_ADJ_RATE,
+      미인식 일시적차이 변동 조정 = 역산 (법인세비용 조정 − 산출세액 조정 − 패키지 합의 가로 차이), 나머지 = 0
+    fs: {'pretax_income', 'total_expense'} 손익계산서 금액. 반환 {'adjust', 'adjusted', 'notes'} (못 구하면 앞 둘은 None)"""
+    if not fs:
+        return {'adjust': None, 'adjusted': None,
+                'notes': [f'※ 손익계산서 금액을 가져오지 못해 조정을 계산하지 못했습니다: {fs_error or "자료 없음"}']}
+    pkg = {k: float(totals.get(k) or 0) for k in TX4_KEYS}
+    adj = dict.fromkeys(TX4_KEYS, 0.0)
+    for k in ('pretax_income', 'total_expense'):
+        adj[k] = float(fs[k]) - pkg[k]
+    adj['tax_at_statutory'] = adj['pretax_income'] * TX4_ADJ_RATE
+    gap = pkg['total_expense'] - sum(pkg[k] for k in TX4_KEYS[1:-1])       # 패키지 합에서 항목의 합 ≠ 법인세비용인 금액
+    adj['unrecognized_change'] = adj['total_expense'] - adj['tax_at_statutory'] + gap
+    notes = ['조정후 세전순이익·법인세비용 = 글로벌세아 연결 손익계산서 금액',
+             '산출세액 조정 = 세전순이익 조정 × 20.9% (19% × 1.1), 미인식 일시적차이 변동 = 역산 (조정후 항목의 합 = 법인세비용)']
+    if abs(gap) >= 1000:
+        notes.append(f'※ 패키지 합계의 항목 합이 법인세비용과 {gap:,.0f}원 달라 미인식 일시적차이 변동 조정에 포함했습니다.')
+    return {'adjust': adj, 'adjusted': {k: pkg[k] + adj[k] for k in TX4_KEYS}, 'notes': notes}
+
+
+def _write_tx4_adjust(ws, first_row, agg_data, label_row):
+    """KRW 합계(B열) 옆에 조정(C)·조정후(D)를 쓴다. first_row = 첫 항목 줄, label_row = 열 이름을 쓸 줄."""
+    if not agg_data.get('adjust'):
+        return
+    for c, h in enumerate(('조정', '조정후'), 3):
+        ws.cell(label_row, c, h).font = _XL_TOTAL_FONT
+    for c in (3, 4):
+        ws.column_dimensions[get_column_letter(c)].width = max(ws.column_dimensions[get_column_letter(c)].width or 0, 22)
+    for i, k in enumerate(TX4_KEYS):
+        for c, d in ((3, 'adjust'), (4, 'adjusted')):
+            cell = ws.cell(first_row + i, c, agg_data[d][k])
+            cell.number_format = _XL_NUM_FMT
+            cell.font = _XL_TOTAL_FONT if c == 4 else _XL_DATA
+
+
 def extract_tx_unrecognized_temp_diff(file_path, sheet_name='TX',
                                        max_row_scan=120):
     """TX 5. 이연법인세로 인식되지 않은 일시적차이 (이월결손금/기타)."""
@@ -4894,7 +4936,7 @@ def build_l2_debentures_excel(agg_data, output_path):
 
 
 def _build_l3_pivot_excel(agg_data, output_path, title, item_keys, item_labels,
-                          extra_summary=None):
+                          extra_summary=None, on_totals=None):
     """L3 1/2번 공통 빌더 — 회사별 항목 펼친 형태.
 
     agg_data: {
@@ -4908,6 +4950,7 @@ def _build_l3_pivot_excel(agg_data, output_path, title, item_keys, item_labels,
     }
     item_keys/item_labels: 항목 키와 라벨
     extra_summary: 추가 표지 요약 (key, label) 튜플 리스트
+    on_totals: 표지 합계를 쓴 뒤 부르는 함수 (ws, 첫 항목 줄) — 합계 옆에 열을 더할 때
     """
     wb = Workbook()
     wb.remove(wb.active)
@@ -4933,6 +4976,8 @@ def _build_l3_pivot_excel(agg_data, output_path, title, item_keys, item_labels,
         cell = ws.cell(r, 2, totals.get(key) or 0)
         cell.font = _XL_DATA; cell.number_format = _XL_NUM_FMT
         r += 1
+    if on_totals:
+        on_totals(ws, r - len(item_keys))
 
     if extra_summary:
         r += 1
@@ -6619,7 +6664,9 @@ def build_tx_reconciliation_excel(agg_data, output_path):
         item_labels=['법인세차감전 순이익', '적용세율 산출세액',
                      '영구적차이', '세액공제', '법인세 추납액/환급액',
                      '미인식 일시적차이 변동', '법인세비용'],
-        extra_summary=[('* 유효세율은 회사별 상세 시트 참조', 0)],
+        extra_summary=[('* 유효세율은 회사별 상세 시트 참조', 0)]
+                      + [(n, 0) for n in agg_data.get('adjust_notes') or []],
+        on_totals=lambda ws, r: _write_tx4_adjust(ws, r, agg_data, r - 1),
     )
 
 
@@ -7426,10 +7473,13 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             info.append((f'{lbl} KRW 합계', totals.get(ik) or 0, 'num'))
         info.append(('* 유효세율 = 법인세비용 ÷ 법인세차감전순이익 (셀 수식)',
                      '', 'text'))
+        info += [(n, '', 'text') for n in agg.get('adjust_notes') or []]
         rows_tx4 = agg.get('rows') or []
         ws_tx4 = _aio_write_section(wb, sheet,
             'TX 4. 법인세 reconciliation 합산 (Avg 환율)',
             info, col_defs, rows_tx4)
+        if ws_tx4 is not None:
+            _write_tx4_adjust(ws_tx4, 6, agg, 5)       # 요약 3줄(3~5행) 다음이 항목별 합계
         # 유효세율 셀에 수식 후처리 — 데이터 시작 행 = 헤더행 + 1
         if ws_tx4 is not None and rows_tx4:
             header_r = 3 + len(info) + 1   # info 끝 다음 r+=1, header_r
@@ -7446,9 +7496,10 @@ def build_all_in_one_excel(year, all_aggs, output_path):
                     f'=IFERROR({total_addr}/{pretax_addr},"")')
                 cell.number_format = '0.0000%'
                 cell.font = _XL_DATA
+        done = agg.get('adjusted')
         sections_meta.append((sheet, '법인세 Reconciliation',
-                              '법인세비용 KRW',
-                              totals.get('total_expense') or 0))
+                              '법인세비용 KRW (조정후)' if done else '법인세비용 KRW',
+                              (done or totals).get('total_expense') or 0))
         # TX 4 — 연결그룹별 KRW 합계 (별도 시트, 그룹 유효세율 포함)
         gsubs = agg.get('group_subtotals') or []
         if gsubs:

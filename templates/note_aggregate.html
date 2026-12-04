@@ -4809,13 +4809,19 @@ function renderTXReconciliation(data) {
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
       <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
       <span><i class="bi bi-pencil-square me-1"></i>입력 <strong>${data.with_data_count || 0}</strong>개사</span>
-      <span><i class="bi bi-coin-fill me-1 text-warning"></i>법인세비용 KRW <strong class="text-warning">${fmtNum(totals.total_expense, 0)}</strong></span>
+      <span><i class="bi bi-coin-fill me-1 text-warning"></i>법인세비용 KRW${data.adjusted ? ' (조정후)' : ''} <strong class="text-warning">${fmtNum((data.adjusted || totals).total_expense, 0)}</strong></span>
       <span class="ms-auto d-flex align-items-center gap-2">
         <span class="text-muted small">결산기간: ${escHtml(data.year)}</span>
         ${_txDlBtn(data)}
       </span>
     </div>`;
 
+  // 합계 아래 조정 줄 — 조정후 세전순이익·법인세비용이 손익계산서와 같아진다
+  const sumRow = (lbl, v, strong) => `<tr${strong ? ' class="table-light"' : ''}><td class="text-nowrap">${strong ? `<strong>${lbl}</strong>` : lbl}</td>${itemPairs.map(([k, _]) => {
+    const n = fmtNum(Math.round(v[k] || 0) || 0, 0);
+    return `<td class="num ${k === 'total_expense' ? 'num-krw' : ''}">${strong ? `<strong>${n}</strong>` : n}</td>`;
+  }).join('')}</tr>`;
+  const notes = data.adjust_notes || [];
   const totalsBlock = `
     <div class="category-block">
       <div class="category-head">
@@ -4824,10 +4830,16 @@ function renderTXReconciliation(data) {
       </div>
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
-          <thead><tr>${itemPairs.map(([_, lbl]) => `<th class="num">${escHtml(lbl)}</th>`).join('')}</tr></thead>
-          <tbody><tr>${itemPairs.map(([k, _]) => `<td class="num ${k === 'total_expense' ? 'num-krw' : ''}">${fmtNum(totals[k] || 0, 0)}</td>`).join('')}</tr></tbody>
+          <thead><tr><th class="text-nowrap">구분</th>${itemPairs.map(([_, lbl]) => `<th class="num">${escHtml(lbl)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${sumRow('패키지 합계', totals, false)}
+            ${data.adjust ? sumRow('조정', data.adjust, false) + sumRow('조정후', data.adjusted, true) : ''}
+          </tbody>
         </table>
       </div>
+      ${notes.length ? `<div class="px-3 py-2 small text-muted">
+        ${notes.map(n => `<div${n.startsWith('※') ? ' class="text-danger"' : ''}>${escHtml(n)}</div>`).join('')}
+      </div>` : ''}
     </div>`;
 
   if (!rows.length) {
