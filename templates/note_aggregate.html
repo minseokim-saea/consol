@@ -4692,6 +4692,7 @@ function renderTXDeferredChanges(data) {
   const totals = data.totals_krw || {};
   const cats = data.categories || [];
   const companyRows = data.company_rows || [];
+  const notes = data.adjust_notes || [];
 
   const summary = `
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
@@ -4732,7 +4733,7 @@ function renderTXDeferredChanges(data) {
           </tr></thead>
           <tbody>
             ${cats.map(c => `<tr>
-              <td>${escHtml(c.kor_label)}</td>
+              <td>${escHtml(c.kor_label)}${c.adjusted ? ' <span class="small text-muted text-nowrap">(연결조정 반영)</span>' : ''}</td>
               <td><span class="badge ${c.current_flag === 'Current' ? 'bg-info' : 'bg-secondary'}">${escHtml(c.current_flag || '-')}</span></td>
               <td class="num">${fmtNum(c.company_count, 0)}</td>
               <td class="num">${fmtNum(c.beginning_krw, 0)}</td>
@@ -4742,6 +4743,9 @@ function renderTXDeferredChanges(data) {
           </tbody>
         </table>
       </div>
+      ${notes.length ? `<div class="px-3 py-2 small text-muted">
+        ${notes.map(n => `<div${n.startsWith('※') ? ' class="text-danger"' : ''}>${escHtml(n)}</div>`).join('')}
+      </div>` : ''}
     </div>`;
 
   const detailBlock = companyRows.length

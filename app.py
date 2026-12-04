@@ -79,7 +79,7 @@ from note_aggregate import (
     extract_l31_sensitivity, build_l31_sensitivity_excel,
     extract_l31_plan_breakdown, build_l31_plan_breakdown_excel,
     extract_l31_plan_managers, build_l31_plan_managers_excel,
-    extract_tx_deferred_tax_changes, build_tx_deferred_tax_changes_excel,
+    extract_tx_deferred_tax_changes, build_tx_deferred_tax_changes_excel, tx_deferred_adjust,
     extract_tx_income_tax_breakdown, build_tx_income_tax_breakdown_excel,
     extract_tx_equity_deferred_tax, build_tx_equity_deferred_tax_excel,
     extract_tx_reconciliation, build_tx_reconciliation_excel, tx_reconciliation_adjust,
@@ -7664,6 +7664,36 @@ def admin_note_aggregate_l31_plan_managers():
 # TX 시트 — 법인세 합산 라우트 (1 / 3 / 3-1 / 4 / 5 / 5-1)
 # ──────────────────────────────────────────────────────────────────────
 
+def _tx1_adj(year, company_rows):
+    """TX 1 감가상각비 줄에 넣을 이연법인세 연결조정 — tx_deferred_adjust 의 adj 모양. 반환: (adj, 오류 문구 또는 None)"""
+    try:
+        g = next((g for g in consol_list_groups() if (g.get('name') or '').strip() == MGMT_GROUP_NAME), None)
+        if not g:
+            raise RuntimeError(f"'{MGMT_GROUP_NAME}' 연결그룹을 찾을 수 없습니다.")
+        ctx = _compute_group_internal(g['id'], year)
+        if not (ctx.get('files') or []):
+            raise RuntimeError(f'{year} 연결 자료가 없습니다.')
+        t = _tax18_adj(ctx)
+        prior, beg = _prior_q4_period(year), None
+        if prior and _valid_year(prior):
+            pctx = _compute_group_internal(g['id'], prior)
+            if pctx.get('files'):
+                beg = _tax18_adj(pctx)['dt']
+        bs = sum((1 if code[0] == '1' else -1) * float(r.get('final') or 0) for r in ctx['result']['rows']
+                 for code in [str(r.get('code') or '').strip()]
+                 if r.get('kind') == 'detail' and code[:1] in ('1', '2') and '이연법인세' in str(r.get('name') or ''))
+        diff = {}                                      # 회사별 재무상태표 − TX 시트
+        for co, v in t['pkg'].items():
+            diff.setdefault(_norm_company_name(co), [co, 0.0])[1] += v[2]
+        for r in company_rows:
+            diff.setdefault(_norm_company_name(r['company']), [r['company'], 0.0])[1] -= r['krw_ending']
+        gaps = sorted(((n, x) for n, x in diff.values() if abs(x) > 1e6), key=lambda x: -abs(x[1]))
+        return {'ending': t['dt'], 'beginning': beg, 'prior': prior, 'bs': bs, 'gaps': gaps}, None
+    except Exception as e:  # noqa: BLE001
+        print(f'[주석합산 TX-1] 이연법인세 연결조정 실패: {e}', flush=True)
+        return None, str(e)
+
+
 @app.route('/admin/note-aggregate/tx-deferred-tax-changes')
 @require_permission('note.aggregate')
 def admin_note_aggregate_tx_deferred_tax_changes():
@@ -7673,7 +7703,7 @@ def admin_note_aggregate_tx_deferred_tax_changes():
     환율: 기초 = 전기말(전년 4분기) spot / 기말 = 당기말 spot,
           증감(KRW) = 기말 KRW − 기초 KRW (환율변동효과 포함).
     카테고리 = (kor_label, current_flag) 키로 그룹화하여
-    회사 수 + 기초/기말/증감 KRW 합계 표시.
+    회사 수 + 기초/기말/증감 KRW 합계 표시. 감가상각비 줄에는 이연법인세 연결조정을 더한다.
     """
     year = (request.args.get('year') or '').strip()
     if not _valid_year(year):
@@ -7824,6 +7854,9 @@ def admin_note_aggregate_tx_deferred_tax_changes():
     for cat in cat_map.values():
         cat.pop('_seen_companies', None)
         categories.append(cat)
+    # 감가상각비 줄과 전체 합계에 이연법인세 연결조정 반영 (회사별 상세는 패키지 값)
+    adjust_notes = (tx_deferred_adjust(categories, totals_krw, *_tx1_adj(year, company_rows))
+                    if company_rows else [])
     categories.sort(key=lambda c: (c['kor_label'], c['current_flag']))
     company_rows.sort(key=lambda r: (r['company'] or '', r['kor_label'] or ''))
 
@@ -7833,6 +7866,7 @@ def admin_note_aggregate_tx_deferred_tax_changes():
         'with_data_count': with_data_count,
         'categories': categories,
         'totals_krw': totals_krw,
+        'adjust_notes': adjust_notes,
         'company_rows': company_rows,
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'TX 시트 없음'} for r in errors],

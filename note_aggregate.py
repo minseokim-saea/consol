@@ -2733,6 +2733,48 @@ def extract_tx_deferred_tax_changes(file_path, sheet_name='TX',
             'statutory_rate': statutory_rate, 'error': None}
 
 
+TX1_ADJ_ACCOUNT = '감가상각비'          # 이연법인세 연결조정을 넣는 계정 (DART 18.3 tax.change.adj_account 와 같은 계정)
+
+
+def tx_deferred_adjust(categories, totals, adj=None, error=None):
+    """TX 1 카테고리별 합계의 감가상각비 줄(유동·비유동)과 전체 합계에 이연법인세 연결조정을 더한다 (원, 자산 +/부채 −).
+    회사별 상세는 패키지 값 그대로 둔다 — DART 18.3 은 회사별 상세에 조정을 따로 더한다.
+    adj: {'ending': {'유동','비유동'}, 'beginning': 같은 모양 또는 None, 'prior': 전년 4분기 또는 None,
+          'bs': 재무상태표 이연법인세 순액, 'gaps': [(회사, 재무상태표 − TX)]}. categories·totals 를 고치고 메모 목록을 돌려준다."""
+    if not adj:
+        return [f'※ 연결정산표를 가져오지 못해 이연법인세 연결조정을 반영하지 못했습니다 (패키지 합계입니다): {error or "자료 없음"}']
+    won = lambda x: f'{x:,.0f}'
+    notes = [f'{TX1_ADJ_ACCOUNT} = 패키지 합계 + 이연법인세자산·부채 연결조정 (차변 − 대변, 모든 하위 연결그룹 포함). 회사별 명세는 패키지 금액 그대로입니다.']
+    for flag, k in (('Current', '유동'), ('Non-Current', '비유동')):
+        e, b = float(adj['ending'].get(k) or 0), float((adj.get('beginning') or {}).get(k) or 0)
+        if abs(e) < 0.5 and abs(b) < 0.5:
+            continue
+        c = next((c for c in categories if c['kor_label'] == TX1_ADJ_ACCOUNT and c['current_flag'] == flag), None)
+        if c is None:
+            c = {'kor_label': TX1_ADJ_ACCOUNT, 'current_flag': flag, 'company_count': 0,
+                 'beginning_krw': 0.0, 'ending_krw': 0.0, 'change_krw': 0.0}
+            categories.append(c)
+        c['adjusted'] = True
+        parts = []
+        for lbl, key, a in (('기초', 'beginning', b), ('기말', 'ending', e), ('증감', 'change', e - b)):
+            if key != 'change':
+                parts.append(f"{lbl} {won(c[key + '_krw'])} + ({won(a)}) = {won(c[key + '_krw'] + a)}")
+            c[key + '_krw'] += a
+            totals[key] += a
+        notes.append(f'{TX1_ADJ_ACCOUNT} {k}: ' + ' · '.join(parts))
+    if adj.get('beginning') is None:
+        notes.append('※ 전년 4분기 연결정산표가 시스템에 없어 기초에는 연결조정이 없습니다 — 기말 연결조정 전액이 증감에 들어갑니다.')
+    gap = adj['bs'] - totals['ending']
+    if abs(gap) < 1000:
+        notes.append(f"기말 합계 = 재무상태표 이연법인세 순액 {won(adj['bs'])}")
+    else:
+        g = adj.get('gaps') or []
+        notes.append(f"※ 기말 합계가 재무상태표 이연법인세 순액 {won(adj['bs'])} 과 {won(gap)} 차이"
+                     + (' — 재무상태표와 패키지 TX 시트가 다른 회사: ' + ', '.join(f'{n} {won(x)}' for n, x in g[:3])
+                        + (f' 외 {len(g) - 3}개사' if len(g) > 3 else '') if g else ''))
+    return notes
+
+
 def extract_tx_income_tax_breakdown(file_path, sheet_name='TX',
                                      max_row_scan=120):
     """TX 3. 법인세비용의 구성내역. 4개 항목 + 합계 (법인세비용)."""
@@ -6561,6 +6603,9 @@ def build_tx_deferred_tax_changes_excel(agg_data, output_path):
             c = ws.cell(r, j, cat.get(k) or 0)
             c.font = _XL_DATA; c.number_format = _XL_NUM_FMT
         r += 1
+    for n in agg_data.get('adjust_notes') or []:
+        ws.cell(r, 1, n).font = _XL_DATA
+        r += 1
 
     errs = agg_data.get('errors') or []
     if errs:
@@ -7382,7 +7427,8 @@ def build_all_in_one_excel(year, all_aggs, output_path):
              ('입력 회사 수', agg.get('with_data_count') or 0, 'int'),
              ('기초 KRW 합계', totals.get('beginning') or 0, 'num'),
              ('기말 KRW 합계', totals.get('ending') or 0, 'num'),
-             ('증감 KRW 합계', totals.get('change') or 0, 'num')],
+             ('증감 KRW 합계', totals.get('change') or 0, 'num')]
+            + [('연결조정', n, 'text') for n in agg.get('adjust_notes') or []],
             col_defs, agg.get('company_rows') or [])
         sections_meta.append((sheet, '이연법인세 증감', '기말 KRW',
                               totals.get('ending') or 0))

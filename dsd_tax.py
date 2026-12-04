@@ -15,7 +15,7 @@ dsd_mapping.json 의 tax.change: adj_account = 이연법인세 연결조정을 �
   reclass = [{company(회사명 일부), from, to}] 그 회사의 TX-1 계정을 다른 줄로 옮김 (예: 쌍용건설의 이월결손금)
 
 회사별로 TX 시트를 손익계산서·재무상태표와 비교해 다른 회사를 메모에 적는다 (_gaps). 법인세비용이 맞지 않는 회사가
-절반을 넘으면 TX 시트가 이번 기간 자료가 아닌 것이라(분기 패키지는 TX 시트가 대부분 비어 있다) 18번 칸을 모두 확인필요로 바꾼다.
+절반을 넘으면 TX 시트가 이번 기간 자료가 아닌 것이라(분기 패키지는 TX 시트가 대부분 비어 있다) 18.3 기초(= 전기말)를 뺀 18번 칸을 모두 확인필요로 바꾼다.
 """
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ import html
 import re
 
 from dsd_engine import DSDDocument, fmt_amount, parse_amount
+
+
+OPENING = '기초 = 전기말 (틀의 기말)'
 
 
 def _lab(s) -> str:
@@ -132,7 +135,7 @@ def plan_tax(doc: DSDDocument, sheets, conf: dict, fs: dict | None, carry: bool,
     out = (_plan_cost(doc, sheets, conf, fs, gaps['cost']) + _plan_recon(doc, sheets, conf, fs, gaps['ebt'])
            + items + expiry + _plan_gross(doc, conf['gross'], close))
     for it in [x for x in prev if x['table_id'].startswith('18')] + out if gaps['stale'] else ():
-        if it['status'] != 'error':
+        if it['status'] != 'error' and it['expr'] != OPENING:          # 기초 = 전기말은 TX 시트와 상관없이 맞다
             it.update(review=True, message=gaps['stale'] + (f" · {it['message']}" if it['message'] else ''))
     return out
 
@@ -302,7 +305,7 @@ def _plan_change(doc, sheets, conf, fs, carry, gaps):
         for i, ci in enumerate(cols):
             if i in (0, 3) and not carry:
                 continue                                 # 같은 해 틀 — 기초는 이미 맞다
-            o.put(r, ci, v[i], ('틀의 기말 = 기초' if i in (0, 3) else '기말 − 기초' if i in (1, 4) else expr),
+            o.put(r, ci, v[i], (OPENING if i in (0, 3) else '기말 − 기초' if i in (1, 4) else expr),
                   msg=msg if i == 5 else '', sheet='' if i in (0, 3) else None)
 
     def opening(r):
