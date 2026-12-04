@@ -80,6 +80,7 @@ from note_aggregate import (
     extract_l31_plan_breakdown, build_l31_plan_breakdown_excel,
     extract_l31_plan_managers, build_l31_plan_managers_excel,
     extract_tx_deferred_tax_changes, build_tx_deferred_tax_changes_excel, tx_deferred_adjust,
+    tx_dt_corrections,
     extract_tx_income_tax_breakdown, build_tx_income_tax_breakdown_excel,
     extract_tx_equity_deferred_tax, build_tx_equity_deferred_tax_excel,
     extract_tx_reconciliation, build_tx_reconciliation_excel, tx_reconciliation_adjust,
@@ -4993,9 +4994,9 @@ def _cogs16_mfg(ctx):
 
 def _tax18_adj(ctx):
     """주석 18 법인세 — 하위 연결그룹까지 내려가며 단계별 연결조정·내부거래(차변−대변)를 더한다.
-    반환 {'dt': {'유동','비유동'} 이연법인세자산−부채 조정, 'cost': 법인세비용 조정, 'ebt': 세전이익 조정,
+    반환 {'dt': {'유동','비유동'} 이연법인세자산−부채 조정, 'dt_entries': [['유동'|'비유동', 차변−대변]] 그 조정의 분개별 금액, 'cost': 법인세비용 조정, 'ebt': 세전이익 조정,
           'pkg': {회사: [세전이익, 법인세비용, 이연법인세 순액]} 패키지 재무제표 값 — TX 시트와 비교용} (원)"""
-    out = {'dt': {'유동': 0.0, '비유동': 0.0}, 'cost': 0.0, 'ebt': 0.0, 'pkg': {}}
+    out = {'dt': {'유동': 0.0, '비유동': 0.0}, 'dt_entries': [], 'cost': 0.0, 'ebt': 0.0, 'pkg': {}}
 
     def walk(c):
         sheets = (c.get('agg') or {}).get('sheets') or {}
@@ -5003,6 +5004,7 @@ def _tax18_adj(ctx):
                                      ('BS', '1240605', 2, 1), ('BS', '2100604', 2, -1), ('BS', '2200701', 2, -1)):
             for co, v in (((sheets.get(sheet) or {}).get(code) or {}).get('by_company') or {}).items():
                 out['pkg'].setdefault(co, [0.0, 0.0, 0.0])[i] += sign * float(v or 0)
+        kinds = {}                                     # 이연법인세 계정코드 → 유동/비유동
         for r in c['result']['rows']:
             code, name = str(r.get('code') or '').strip(), str(r.get('name') or '')
             if code == '4700003':
@@ -5011,9 +5013,15 @@ def _tax18_adj(ctx):
                 continue
             d = sum(s * float(r.get(k) or 0) for k, s in (('dr_adj', 1), ('cr_adj', -1), ('dr_int', 1), ('cr_int', -1)))
             if code[:1] in ('1', '2') and '이연법인세' in name:
-                out['dt']['유동' if '유동성' in name and '비유동' not in name else '비유동'] += d
+                kinds[code] = '유동' if '유동성' in name and '비유동' not in name else '비유동'
+                out['dt'][kinds[code]] += d
             elif code == '4800001':
                 out['cost'] += d
+        for e in (c.get('adjustment_entries') or []) + (c.get('intercompany_entries') or []):
+            for side, s in (('debit', 1), ('credit', -1)):
+                k, v = kinds.get(str(e.get(f'{side}_code') or '').strip()), s * float(e.get(f'{side}_amt') or 0)
+                if k and v:
+                    out['dt_entries'].append([k, v])
         for ru in c.get('rollups') or []:
             walk(ru['sub_result'])
 
@@ -7673,22 +7681,27 @@ def _tx1_adj(year, company_rows):
         ctx = _compute_group_internal(g['id'], year)
         if not (ctx.get('files') or []):
             raise RuntimeError(f'{year} 연결 자료가 없습니다.')
+
+        def gaps(t, col):                              # 회사별 재무상태표 − TX 시트
+            diff = {}
+            for co, v in t['pkg'].items():
+                diff.setdefault(_norm_company_name(co), [co, 0.0])[1] += v[2]
+            for r in company_rows:
+                diff.setdefault(_norm_company_name(r['company']), [r['company'], 0.0])[1] -= r[col]
+            return sorted(((n, x) for n, x in diff.values() if abs(x) > 1e6), key=lambda x: -abs(x[1]))
+
         t = _tax18_adj(ctx)
+        dt, left, fixed = tx_dt_corrections(t, gaps(t, 'krw_ending'))
         prior, beg = _prior_q4_period(year), None
         if prior and _valid_year(prior):
             pctx = _compute_group_internal(g['id'], prior)
             if pctx.get('files'):
-                beg = _tax18_adj(pctx)['dt']
+                pt = _tax18_adj(pctx)
+                beg = tx_dt_corrections(pt, gaps(pt, 'krw_beginning'))[0]
         bs = sum((1 if code[0] == '1' else -1) * float(r.get('final') or 0) for r in ctx['result']['rows']
                  for code in [str(r.get('code') or '').strip()]
                  if r.get('kind') == 'detail' and code[:1] in ('1', '2') and '이연법인세' in str(r.get('name') or ''))
-        diff = {}                                      # 회사별 재무상태표 − TX 시트
-        for co, v in t['pkg'].items():
-            diff.setdefault(_norm_company_name(co), [co, 0.0])[1] += v[2]
-        for r in company_rows:
-            diff.setdefault(_norm_company_name(r['company']), [r['company'], 0.0])[1] -= r['krw_ending']
-        gaps = sorted(((n, x) for n, x in diff.values() if abs(x) > 1e6), key=lambda x: -abs(x[1]))
-        return {'ending': t['dt'], 'beginning': beg, 'prior': prior, 'bs': bs, 'gaps': gaps}, None
+        return {'ending': dt, 'beginning': beg, 'prior': prior, 'bs': bs, 'gaps': left, 'fixed': fixed}, None
     except Exception as e:  # noqa: BLE001
         print(f'[주석합산 TX-1] 이연법인세 연결조정 실패: {e}', flush=True)
         return None, str(e)

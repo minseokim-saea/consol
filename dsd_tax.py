@@ -131,6 +131,9 @@ def plan_tax(doc: DSDDocument, sheets, conf: dict, fs: dict | None, carry: bool,
         return [x for k in ('cost', 'recon', 'change', 'gross')
                 for x in _Out(conf[k], None).err(adj['error'], '표 전체')] + expiry
     gaps = _gaps(sheets, conf, fs)
+    from note_aggregate import tx_dt_corrections
+    dt, gaps['dt'], fixed = tx_dt_corrections(adj, gaps['dt'])           # 패키지를 TX 시트에 맞추는 분개는 두 번 더하지 않는다
+    fs = dict(fs, TAX18=dict(adj, dt=dt, fixed=fixed))
     items, close = _plan_change(doc, sheets, conf, fs, carry, gaps['dt'])
     out = (_plan_cost(doc, sheets, conf, fs, gaps['cost']) + _plan_recon(doc, sheets, conf, fs, gaps['ebt'])
            + items + expiry + _plan_gross(doc, conf['gross'], close))
@@ -293,7 +296,8 @@ def _plan_change(doc, sheets, conf, fs, carry, gaps):
     close[last][1] += _rnd(sum(dt(a) for a in acc.values())) - sum(v[1] for v in close.values())
 
     src = {_lab(c['adj_account']): '이연법인세 연결조정 {} 을 이 줄에 포함 (누적일시적차이에는 없음)'.format(
-        fmt_amount(sum(_num(x) for x in (adj.get('dt') or {}).values()) / 1000))}
+        fmt_amount(sum(_num(x) for x in (adj.get('dt') or {}).values()) / 1000))
+        + ''.join(f' · {n}의 패키지를 TX 시트에 맞추는 분개 {fmt_amount(x / 1000)} 은 제외' for n, x in adj.get('fixed') or [])}
     for m in c.get('reclass') or []:
         src[_lab(m['to'])] = f"{m['company']}의 '{m['from']}' 금액을 이 줄로 옮김"
     sums = {s: [0] * 6 for s in subs}

@@ -2736,11 +2736,28 @@ def extract_tx_deferred_tax_changes(file_path, sheet_name='TX',
 TX1_ADJ_ACCOUNT = '감가상각비'          # 이연법인세 연결조정을 넣는 계정 (DART 18.3 tax.change.adj_account 와 같은 계정)
 
 
+def tx_dt_corrections(tax18, gaps):
+    """이연법인세 연결조정 중 회사 패키지의 재무상태표를 TX 시트에 맞게 고치는 분개를 뺀다 — TX 시트에 이미 들어 있어 더하면 두 번이 된다.
+    분개 금액(차변 − 대변)이 그 회사의 'TX 시트 − 재무상태표' 와 1원까지 같은 것만 본다.
+    tax18: app._tax18_adj 결과, gaps: [(회사, 재무상태표 − TX 원)]. 반환: (뺀 뒤 {'유동','비유동'}, 남은 gaps, [(회사, 뺀 금액)])"""
+    dt = {k: float(v or 0) for k, v in (tax18.get('dt') or {}).items()}
+    entries, left, fixed = [list(e) for e in tax18.get('dt_entries') or []], [], []
+    for co, x in gaps:
+        e = next((e for e in entries if abs(e[1] + x) < 1), None)
+        if e is None:
+            left.append((co, x))
+            continue
+        entries.remove(e)
+        dt[e[0]] = dt.get(e[0], 0.0) - e[1]
+        fixed.append((co, e[1]))
+    return dt, left, fixed
+
+
 def tx_deferred_adjust(categories, totals, adj=None, error=None):
     """TX 1 카테고리별 합계의 감가상각비 줄(유동·비유동)과 전체 합계에 이연법인세 연결조정을 더한다 (원, 자산 +/부채 −).
     회사별 상세는 패키지 값 그대로 둔다 — DART 18.3 은 회사별 상세에 조정을 따로 더한다.
     adj: {'ending': {'유동','비유동'}, 'beginning': 같은 모양 또는 None, 'prior': 전년 4분기 또는 None,
-          'bs': 재무상태표 이연법인세 순액, 'gaps': [(회사, 재무상태표 − TX)]}. categories·totals 를 고치고 메모 목록을 돌려준다."""
+          'bs': 재무상태표 이연법인세 순액, 'gaps': [(회사, 재무상태표 − TX)], 'fixed': [(회사, 뺀 정정 분개)]}. categories·totals 를 고치고 메모 목록을 돌려준다."""
     if not adj:
         return [f'※ 연결정산표를 가져오지 못해 이연법인세 연결조정을 반영하지 못했습니다 (패키지 합계입니다): {error or "자료 없음"}']
     won = lambda x: f'{x:,.0f}'
@@ -2762,6 +2779,8 @@ def tx_deferred_adjust(categories, totals, adj=None, error=None):
             c[key + '_krw'] += a
             totals[key] += a
         notes.append(f'{TX1_ADJ_ACCOUNT} {k}: ' + ' · '.join(parts))
+    for n, x in adj.get('fixed') or []:
+        notes.append(f'{n}의 재무상태표를 TX 시트에 맞추는 연결조정 {won(x)} 은 TX 시트에 이미 들어 있어 더하지 않았습니다.')
     if adj.get('beginning') is None:
         notes.append('※ 전년 4분기 연결정산표가 시스템에 없어 기초에는 연결조정이 없습니다 — 기말 연결조정 전액이 증감에 들어갑니다.')
     gap = adj['bs'] - totals['ending']
