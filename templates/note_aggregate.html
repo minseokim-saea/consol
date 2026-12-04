@@ -4693,6 +4693,8 @@ function renderTXDeferredChanges(data) {
   const cats = data.categories || [];
   const companyRows = data.company_rows || [];
   const notes = data.adjust_notes || [];
+  const temp = data.totals_temp_diff || {};
+  const fmtTemp = v => (v == null ? '' : fmtNum(Math.round(v) || 0, 0));      // 값이 없으면 빈 칸 (0 과 구분)
 
   const summary = `
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
@@ -4730,6 +4732,7 @@ function renderTXDeferredChanges(data) {
             <th class="num">회사수</th>
             <th class="num">기초 KRW</th><th class="num">기말 KRW</th>
             <th class="num">증감 KRW</th>
+            <th class="num">기초 일시적차이</th><th class="num">기말 일시적차이</th>
           </tr></thead>
           <tbody>
             ${cats.map(c => `<tr>
@@ -4739,7 +4742,14 @@ function renderTXDeferredChanges(data) {
               <td class="num">${fmtNum(c.beginning_krw, 0)}</td>
               <td class="num num-krw">${fmtNum(c.ending_krw, 0)}</td>
               <td class="num">${fmtNum(c.change_krw, 0)}</td>
+              <td class="num">${fmtTemp(c.beginning_temp_diff)}</td>
+              <td class="num">${fmtTemp(c.ending_temp_diff)}</td>
             </tr>`).join('')}
+            <tr class="table-light">
+              <td colspan="3"><strong>합계</strong></td>
+              ${[totals.beginning, totals.ending, totals.change].map(v => `<td class="num"><strong>${fmtNum(v, 0)}</strong></td>`).join('')}
+              ${[temp.beginning, temp.ending].map(v => `<td class="num"><strong>${fmtTemp(v)}</strong></td>`).join('')}
+            </tr>
           </tbody>
         </table>
       </div>

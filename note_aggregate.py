@@ -2736,6 +2736,34 @@ def extract_tx_deferred_tax_changes(file_path, sheet_name='TX',
 TX1_ADJ_ACCOUNT = '감가상각비'          # 이연법인세 연결조정을 넣는 계정 (DART 18.3 tax.change.adj_account 와 같은 계정)
 
 
+def tx_temp_diff_totals(categories, company_rows):
+    """회사별 기초·기말 일시적차이를 카테고리(계정 × 유동/비유동)와 전체로 더한다 — DART 18.3 누적일시적차이와 같은 금액.
+    연결조정은 넣지 않는다. 값이 하나도 없으면 None (0 과 구분). categories 에 *_temp_diff 를 넣고 (전체 합계, 메모 목록)을 돌려준다."""
+    if not company_rows:
+        return {'beginning': None, 'ending': None}, []
+
+    def add(rows, key):
+        v = [r[key] for r in rows if r.get(key) is not None]
+        return sum(v) if v else None
+
+    for c in categories:
+        rows = [r for r in company_rows if (r['kor_label'], r['current_flag']) == (c['kor_label'], c['current_flag'])]
+        for k in ('beginning_temp_diff', 'ending_temp_diff'):
+            c[k] = add(rows, k)
+    tot = {k: add(company_rows, f'{k}_temp_diff') for k in ('beginning', 'ending')}
+    notes = ['일시적차이 = 회사별 이연법인세 ÷ 법정세율의 합 (연결조정은 일시적차이에 넣지 않습니다). 기초 일시적차이 = 전년 4분기 주석의 기말 일시적차이']
+    if tot['beginning'] is None:
+        notes.append('※ 전년 4분기 주석 자료가 없어 기초 일시적차이는 비어 있습니다.')
+    no = {}
+    for r in company_rows:
+        if r.get('ending_temp_diff') is None and abs(r.get('krw_ending') or 0) >= 1:
+            no[r['company']] = no.get(r['company'], 0.0) + r['krw_ending']
+    if no:
+        notes.append('※ 법정세율이 없어 기말 일시적차이를 계산하지 못한 회사: '
+                     + ', '.join(f'{c} (기말 이연법인세 {v:,.0f})' for c, v in sorted(no.items(), key=lambda x: -abs(x[1]))))
+    return tot, notes
+
+
 def tx_dt_corrections(tax18, gaps):
     """이연법인세 연결조정 중 회사 패키지의 재무상태표를 TX 시트에 맞게 고치는 분개를 뺀다 — TX 시트에 이미 들어 있어 더하면 두 번이 된다.
     분개 금액(차변 − 대변)이 그 회사의 'TX 시트 − 재무상태표' 와 1원까지 같은 것만 본다.
@@ -6595,20 +6623,25 @@ def build_tx_deferred_tax_changes_excel(agg_data, output_path):
 
     totals = agg_data.get('totals_krw') or {}
     ws.cell(7, 1, '전체 KRW 합계').font = Font(bold=True, color='1F3864', size=11)
-    for i, (lbl, key) in enumerate([('기초 KRW', 'beginning'),
-                                     ('기말 KRW', 'ending'),
-                                     ('증감 KRW', 'change')]):
+    temp = agg_data.get('totals_temp_diff') or {}
+    for i, (lbl, v) in enumerate([('기초 KRW', totals.get('beginning') or 0),
+                                  ('기말 KRW', totals.get('ending') or 0),
+                                  ('증감 KRW', totals.get('change') or 0),
+                                  ('기초 일시적차이', temp.get('beginning')),
+                                  ('기말 일시적차이', temp.get('ending'))]):
         ws.cell(8 + i, 1, lbl).font = _XL_DATA
-        c = ws.cell(8 + i, 2, totals.get(key) or 0)
+        c = ws.cell(8 + i, 2, v)
         c.font = _XL_DATA; c.number_format = _XL_NUM_FMT
+    for col, w in (('B', 20), ('F', 20), ('G', 22), ('H', 22)):
+        ws.column_dimensions[col].width = w
 
     # 카테고리별 합계 표
-    r = 12
+    r = 14
     ws.cell(r, 1, '카테고리별 합계 (계정명 × Current/Non-Current)').font = Font(
         bold=True, color='1F3864', size=11)
     r += 1
     headers = ['계정명', 'Current/Non-Current', '회사수',
-               '기초(KRW)', '기말(KRW)', '증감(KRW)']
+               '기초(KRW)', '기말(KRW)', '증감(KRW)', '기초 일시적차이', '기말 일시적차이']
     for j, h in enumerate(headers, 1):
         cell = ws.cell(r, j, h); cell.font = _XL_HDR_FONT; cell.fill = _XL_HDR_FILL
         cell.alignment = Alignment(horizontal='center')
@@ -6621,6 +6654,15 @@ def build_tx_deferred_tax_changes_excel(agg_data, output_path):
         for j, k in enumerate(['beginning_krw', 'ending_krw', 'change_krw'], 4):
             c = ws.cell(r, j, cat.get(k) or 0)
             c.font = _XL_DATA; c.number_format = _XL_NUM_FMT
+        for j, k in enumerate(['beginning_temp_diff', 'ending_temp_diff'], 7):   # 값이 없으면 빈 칸
+            c = ws.cell(r, j, cat.get(k))
+            c.font = _XL_DATA; c.number_format = _XL_NUM_FMT
+        r += 1
+    if agg_data.get('categories'):
+        for j, v in enumerate(['합계', None, None, totals.get('beginning') or 0, totals.get('ending') or 0,
+                               totals.get('change') or 0, temp.get('beginning'), temp.get('ending')], 1):
+            c = ws.cell(r, j, v)
+            c.font = _XL_TOTAL_FONT; c.fill = _XL_TOTAL_FILL; c.number_format = _XL_NUM_FMT
         r += 1
     for n in agg_data.get('adjust_notes') or []:
         ws.cell(r, 1, n).font = _XL_DATA
@@ -7446,8 +7488,10 @@ def build_all_in_one_excel(year, all_aggs, output_path):
              ('입력 회사 수', agg.get('with_data_count') or 0, 'int'),
              ('기초 KRW 합계', totals.get('beginning') or 0, 'num'),
              ('기말 KRW 합계', totals.get('ending') or 0, 'num'),
-             ('증감 KRW 합계', totals.get('change') or 0, 'num')]
-            + [('연결조정', n, 'text') for n in agg.get('adjust_notes') or []],
+             ('증감 KRW 합계', totals.get('change') or 0, 'num'),
+             ('기초 일시적차이 합계', (agg.get('totals_temp_diff') or {}).get('beginning'), 'num'),
+             ('기말 일시적차이 합계', (agg.get('totals_temp_diff') or {}).get('ending'), 'num')]
+            + [('참고', n, 'text') for n in agg.get('adjust_notes') or []],
             col_defs, agg.get('company_rows') or [])
         sections_meta.append((sheet, '이연법인세 증감', '기말 KRW',
                               totals.get('ending') or 0))

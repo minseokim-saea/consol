@@ -80,7 +80,7 @@ from note_aggregate import (
     extract_l31_plan_breakdown, build_l31_plan_breakdown_excel,
     extract_l31_plan_managers, build_l31_plan_managers_excel,
     extract_tx_deferred_tax_changes, build_tx_deferred_tax_changes_excel, tx_deferred_adjust,
-    tx_dt_corrections,
+    tx_dt_corrections, tx_temp_diff_totals,
     extract_tx_income_tax_breakdown, build_tx_income_tax_breakdown_excel,
     extract_tx_equity_deferred_tax, build_tx_equity_deferred_tax_excel,
     extract_tx_reconciliation, build_tx_reconciliation_excel, tx_reconciliation_adjust,
@@ -7870,6 +7870,7 @@ def admin_note_aggregate_tx_deferred_tax_changes():
     # 감가상각비 줄과 전체 합계에 이연법인세 연결조정 반영 (회사별 상세는 패키지 값)
     adjust_notes = (tx_deferred_adjust(categories, totals_krw, *_tx1_adj(year, company_rows))
                     if company_rows else [])
+    totals_temp, temp_notes = tx_temp_diff_totals(categories, company_rows)
     categories.sort(key=lambda c: (c['kor_label'], c['current_flag']))
     company_rows.sort(key=lambda r: (r['company'] or '', r['kor_label'] or ''))
 
@@ -7879,7 +7880,8 @@ def admin_note_aggregate_tx_deferred_tax_changes():
         'with_data_count': with_data_count,
         'categories': categories,
         'totals_krw': totals_krw,
-        'adjust_notes': adjust_notes,
+        'totals_temp_diff': totals_temp,
+        'adjust_notes': adjust_notes + temp_notes,
         'company_rows': company_rows,
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'TX 시트 없음'} for r in errors],
