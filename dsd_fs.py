@@ -811,7 +811,8 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
                'PPEROLL:줄:열' / 'INTROLL:…' = 주석합산 F1/F2 순액 변동표 (수기조정 후, 열 기본 total),
                'AGG:항목키:krw_…' = 주석합산 항목의 KRW 합계값 (app 미리보기에서 넣는 항목만))
                sheet (이 칸만 출처 시트 표시를 바꿀 때)
-               또는 const (고정값), sign, div (나눈 뒤 원 단위 반올림), unit (기본: 표 단위), review
+               또는 const (고정값), sign, div (나눈 뒤 원 단위 반올림), unit (기본: 표 단위), review,
+               optional (틀에 그 행이 없으면 오류 없이 넘어감)
     틀 칸의 숫자 뒤 글자(' 원', ' 주')는 그대로 붙인다."""
     out = []
     for tb in conf:
@@ -841,6 +842,9 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
                         cell = t.cell_at(r, ci)
                         break
             if cell is None:
+                if c.get('optional'):                    # 틀에 이 행이 없으면 넘어감 (해마다 생기거나 없어지는 행)
+                    out.remove(item)
+                    continue
                 item['message'] = '행 을(를) 찾지 못함'
                 continue
             unit = c.get('unit', tb.get('unit')) or _unit_of(t)
