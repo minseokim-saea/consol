@@ -185,7 +185,7 @@
         <li class="nav-item">
           <button class="nav-link" data-sheet="L5" type="button"
                   onclick="selectSheet('L5')">
-            L5 비현금거래<span class="badge">1</span>
+            L5 비현금거래<span class="badge">2</span>
           </button>
         </li>
         <li class="nav-section">자산 · 손익</li>
@@ -521,6 +521,15 @@
               <div class="flex-grow-1">
                 <div class="agg-title">비현금거래</div>
                 <div class="agg-desc">회사별 패키지 WCF 시트의 비현금거래(Non-cash transactions Dr./Cr.) 금액을 계정별로 집계 (평균환율 환산).</div>
+              </div>
+            </button>
+            <button type="button" class="agg-item" id="aggL5PP"
+                    onclick="selectAgg('l5-ppe-payables')">
+              <span class="agg-key">1-2</span>
+              <i class="bi bi-receipt agg-icon"></i>
+              <div class="flex-grow-1">
+                <div class="agg-title">미지급금 증감</div>
+                <div class="agg-desc">회사별 패키지 WCF 시트에서 유형자산 계정 행의 자산부채 변동 중 '미지급금의 증감'(CF2100102) 금액 합계 (평균환율 환산).</div>
               </div>
             </button>
           </div>
@@ -870,6 +879,7 @@ const AGG_ITEM_ID = {
   'l4-subsequent-events':    'aggL4SE',
   'l4-other-commitments':    'aggL4OC',
   'l5-noncash':              'aggL5NC',
+  'l5-ppe-payables':         'aggL5PP',
   'a2-securities':           'aggA2SEC',
   'a2-securities-roll':      'aggA2ROLL',
   'a3-investment-pl':        'aggA3IP',
@@ -970,6 +980,7 @@ async function runAgg() {
     else if (selected === 'l4-subsequent-events') renderL4SubsequentEvents(data);
     else if (selected === 'l4-other-commitments') renderL4OtherCommitments(data);
     else if (selected === 'l5-noncash') renderL5Noncash(data);
+    else if (selected === 'l5-ppe-payables') renderL5PpePayables(data);
     else if (selected === 'a2-securities') renderA2Securities(data);
     else if (selected === 'a2-securities-roll') renderA2SecuritiesRoll(data);
     else if (selected === 'a3-investment-pl') renderA3InvestmentPL(data);
@@ -3451,6 +3462,82 @@ function renderL5Noncash(data) {
     </div>`;
 
   area.innerHTML = summary + unbBlock + errBlock + accBlock + detailBlock;
+}
+
+// ── L5 1-2 미지급금 증감 (WCF 유형자산 행 · 자산부채 변동 CF2100102) ──
+function renderL5PpePayables(data) {
+  const area = document.getElementById('resultArea');
+  const rows = data.rows || [];
+  const total = data.krw_total || 0;
+
+  const errBlock = (data.errors && data.errors.length)
+    ? `<div class="errors-block">
+         <strong><i class="bi bi-exclamation-triangle me-1"></i>경고</strong>
+         <span class="small text-muted ms-2">WCF 시트 없음 · 양식 다름 · 환율 없음 ${data.errors.length}건</span>
+         <ul class="mb-0 mt-1 small">
+           ${data.errors.map(e => `<li>${escHtml(e.company)} — ${escHtml(e.reason)}</li>`).join('')}
+         </ul>
+       </div>`
+    : '';
+  const dlBtn = data.download_url
+    ? `<a class="btn btn-sm btn-success ms-2" href="${escHtml(data.download_url)}">
+         <i class="bi bi-file-earmark-excel me-1"></i>엑셀 다운로드</a>`
+    : '';
+  const summary = `
+    <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
+      <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
+      <span><i class="bi bi-pencil-square me-1"></i>해당 <strong>${data.with_data_count || 0}</strong>개사</span>
+      <span><i class="bi bi-coin me-1"></i>합계 KRW <strong class="text-warning">${fmtNum(total, 0)}</strong></span>
+      <span class="ms-auto d-flex align-items-center gap-2">
+        <span class="text-muted small">결산기간: ${escHtml(data.year)} · 평균환율 환산</span>
+        ${dlBtn}
+      </span>
+    </div>`;
+
+  if (!rows.length) {
+    area.innerHTML = summary + errBlock + `
+      <div class="card"><div class="empty-state">
+        <i class="bi bi-inbox"></i>
+        <h5 class="mt-2 mb-1">해당 항목이 없습니다</h5>
+        <p class="mb-0">WCF 시트 유형자산 계정 행에 '미지급금의 증감'(CF2100102)으로 입력한 회사가 없습니다.</p>
+      </div></div>`;
+    return;
+  }
+
+  const block = `
+    <div class="category-block">
+      <div class="category-head">
+        <span class="category-key">1-2</span>
+        <span class="category-name">미지급금 증감 — 유형자산 관련 (KRW)</span>
+        <span class="text-muted small ms-2">${rows.length}행</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr>
+            <th>회사</th><th>계정코드</th><th>계정명</th><th>자산부채변동</th><th>통화</th>
+            <th class="num">금액 (로컬)</th><th class="num">평균환율</th><th class="num">금액 (KRW)</th>
+          </tr></thead>
+          <tbody>
+            ${rows.map(r => `<tr>
+              <td>${escHtml(r.company)}</td>
+              <td>${escHtml(r.code)}</td>
+              <td>${escHtml(r.account)}</td>
+              <td>${escHtml(r.cf_code)} ${escHtml(r.cf_item)}</td>
+              <td><span class="badge-cur">${escHtml(r.currency)}</span></td>
+              <td class="num">${fmtNum(r.local, 0)}</td>
+              <td class="num text-muted">${r.rate ? fmtNum(r.rate, 4) : ''}</td>
+              <td class="num num-krw">${fmtNum(r.krw, 0)}</td>
+            </tr>`).join('')}
+            <tr class="table-light fw-bold">
+              <td colspan="7">합계</td>
+              <td class="num num-krw">${fmtNum(total, 0)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+
+  area.innerHTML = summary + errBlock + block;
 }
 
 function renderA5RouChanges(data) {

@@ -49,6 +49,7 @@ from note_aggregate import (
     extract_l4_subsequent_events, build_l4_subsequent_events_excel,
     extract_l4_other_commitments, build_l4_other_commitments_excel,
     extract_l5_noncash, build_l5_noncash_excel,
+    extract_l5_ppe_payables, build_l5_ppe_payables_excel,
     extract_a2_securities, build_a2_securities_excel,
     extract_a2_securities_roll, build_a2_securities_roll_excel, A2_ROLL_KEYS,
     extract_a3_ip_roll, build_a3_ip_roll_excel, A3_IP_ROLL_KEYS, A3_IP_ROLL_CATS, A3_IP_ROLL_CODES, A2_ROLL_CODE,
@@ -4753,6 +4754,45 @@ def admin_note_aggregate_l5_noncash():
     return jsonify(agg_data)
 
 
+@app.route('/admin/note-aggregate/l5-ppe-payables')
+@require_permission('note.aggregate')
+def admin_note_aggregate_l5_ppe_payables():
+    """L5 1-2. 미지급금 증감 — 회사별 패키지 WCF 시트에서 유형자산 계정(122…) 행의
+    자산부채 변동 '미지급금의 증감'(CF2100102) 금액 집계 JSON. 평균환율 환산."""
+    year = (request.args.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+
+    per_company = _a4_process_packages(year, extract_l5_ppe_payables, 'L5-2', rate_type='avg')
+
+    rows_out, errors, with_data = [], [], set()
+    for co in per_company:
+        if co.get('error') or not co.get('sheet_found'):
+            errors.append({'company': co['company'], 'reason': co.get('error') or 'WCF 시트 없음'})
+            continue
+        lines = (co.get('items') or {}).get('rows') or []
+        if not lines:
+            continue
+        with_data.add(co['company'])
+        cur, rate = co.get('currency') or 'KRW', co.get('spot')
+        if not rate:
+            errors.append({'company': co['company'], 'reason': f'{cur} 평균환율 없음 — KRW 환산 제외'})
+        for ln in lines:
+            rows_out.append({'company': co['company'], 'currency': cur, 'rate': rate,
+                             'code': ln['code'], 'account': ln['account'],
+                             'cf_code': ln['cf_code'], 'cf_item': ln['cf_item'],
+                             'local': ln['amount'], 'krw': ln['amount'] * rate if rate else 0.0})
+    rows_out.sort(key=lambda r: (r['company'] or '', r['code']))
+    agg_data = {
+        'year': year, 'scanned': len(per_company), 'with_data_count': len(with_data),
+        'rate_type': 'avg', 'rows': rows_out,
+        'krw_total': sum(r['krw'] for r in rows_out),
+        'errors': errors,
+    }
+    _attach_l4_excel(agg_data, year, build_l5_ppe_payables_excel, 'L5_2_미지급금증감', 'L5-2')
+    return jsonify(agg_data)
+
+
 @app.route('/admin/note-aggregate/a2-securities')
 @require_permission('note.aggregate')
 def admin_note_aggregate_a2_securities():
@@ -5034,7 +5074,8 @@ AMORT92_CASH_CODES = ('4300302', '5300302')
 
 # 주석 20.1 장기차입금의 유동성대체 = 계열사 패키지 CF3 유동성장기차입금(2100201) '유동성대체' 제3자 합
 CF3_NOTE_KEYS = ('2100201::유동성대체',)
-CF1_NOTE_KEYS = ('1110401::유동성대체',)          # 주석 20.1 단기대여금의 장기대여금 대체 — 패키지 CF1(대여금) 제3자
+CF1_NOTE_KEYS = ('1110401::유동성대체',          # 주석 20.1 단기대여금의 장기대여금 대체 — 패키지 CF1(대여금) 제3자
+                 '1240601::유동성대체')          # 주석 20.1 예치보증금의 유동성대체 — 패키지 CF1 예치보증금 제3자
 
 
 def _cf3_third(ctx, sheet_name='CF3_제3자', keys=CF3_NOTE_KEYS):
@@ -8335,6 +8376,7 @@ _NOTE_AGGREGATE_SECTIONS = [
     ('l4_subsequent_events',     'l4-subsequent-events'),
     ('l4_other_commitments',     'l4-other-commitments'),
     ('l5_noncash',               'l5-noncash'),
+    ('l5_ppe_payables',          'l5-ppe-payables'),
     ('a2_securities',            'a2-securities'),
     ('a2_securities_roll',       'a2-securities-roll'),
     ('a3_investment_pl',         'a3-investment-pl'),

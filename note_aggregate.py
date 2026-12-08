@@ -1100,6 +1100,50 @@ def extract_l5_noncash(file_path, sheet_name='WCF', max_row_scan=600):
                       'cr_total': sum(x['cr'] for x in out)}}
 
 
+L5_PPE_PAYABLE_ASSET_PREFIX = '122'          # 유형자산 계정 (건설중인자산 1220411 등)
+L5_PPE_PAYABLE_CF_CODE = 'CF2100102'         # 자산부채 변동 '미지급금의 증감'
+
+
+def extract_l5_ppe_payables(file_path, sheet_name='WCF', max_row_scan=600):
+    """WCF 시트에서 유형자산 계정(A열 122…) 행의 '자산부채 변동'(P~R열) 중 미지급금의 증감(CF2100102) 금액.
+
+    P열 Code 가 CF2100102 인 것만 (장기미지급금 CF2200301 등은 제외). 금액은 R열 그대로 (로컬 통화).
+    items = {'rows': [{'row', 'code', 'account', 'cf_code', 'cf_item', 'amount'}...], 'total'}
+    """
+    rows_data, err = _load_sheet_rows(file_path, sheet_name, max_row_scan, max_col=18)
+    if err:
+        return {'sheet_found': False, 'items': {}, 'error': err}
+    if rows_data is None:
+        return {'sheet_found': False, 'items': {}, 'error': None}
+
+    hdr = next((r for r in sorted(rows_data) if r <= L5_NONCASH_HDR_ROW_MAX
+                and str(rows_data[r].get(16) or '').strip().startswith('자산부채')), None)
+    if hdr is None:
+        return {'sheet_found': True, 'items': {},
+                'error': "WCF 양식이 다름 (P열 '자산부채 변동' 머리글을 찾지 못함)"}
+
+    out = []
+    for r in sorted(rows_data):
+        if r <= hdr:
+            continue
+        v = rows_data[r]
+        code = v.get(1)
+        if isinstance(code, float) and code.is_integer():
+            code = int(code)
+        code = '' if code is None or isinstance(code, bool) else str(code).strip()
+        if not code.startswith(L5_PPE_PAYABLE_ASSET_PREFIX) or not code.isdigit():
+            continue
+        amt = v.get(18)
+        if str(v.get(16) or '').strip().upper() != L5_PPE_PAYABLE_CF_CODE \
+                or not isinstance(amt, (int, float)) or isinstance(amt, bool) or not amt:
+            continue
+        out.append({'row': r, 'code': code, 'account': str(v.get(2) or '').strip(),
+                    'cf_code': L5_PPE_PAYABLE_CF_CODE, 'cf_item': str(v.get(17) or '').strip(),
+                    'amount': float(amt)})
+    return {'sheet_found': True, 'error': None,
+            'items': {'rows': out, 'total': sum(x['amount'] for x in out)}}
+
+
 A3_IP_ROLL_KEYS = ['acquisition', 'disposal', 'fair_value', 'transfer', 'depreciation',
                    'impairment', 'business_combination', 'others']
 A3_IP_ROLL_LABELS = ['취득', '처분', '공정가치 변동', '대체(비현금)', '상각', '손상', '사업결합', '기타(차이)']
@@ -7147,6 +7191,42 @@ def _l5_noncash_sheets(wb, agg, acc_sheet, row_sheet):
                        totals_row={'krw_dr': dr, 'krw_cr': cr, 'krw_net': dr - cr})
 
 
+L5_PPE_PAYABLE_COLS = [
+    ('회사', 30, 'company', 'text'),
+    ('계정코드', 12, 'code', 'text'),
+    ('계정명', 26, 'account', 'text'),
+    ('자산부채변동 코드', 14, 'cf_code', 'text'),
+    ('내역', 22, 'cf_item', 'text'),
+    ('통화', 8, 'currency', 'text'),
+    ('금액 (로컬)', 18, 'local', 'num'),
+    ('평균환율', 10, 'rate', 'rate'),
+    ('금액 (KRW)', 18, 'krw', 'num'),
+]
+
+
+def _l5_ppe_payable_sheet(wb, agg, sheet):
+    """L5 1-2 유형자산 관련 미지급금 증감 — 회사별 명세 시트."""
+    info = [('결산기간', agg.get('year'), 'text'),
+            ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
+            ('해당 회사 수', agg.get('with_data_count') or 0, 'int'),
+            ('출처', '회사별 패키지 WCF 시트 — 유형자산 계정(122…) 행의 자산부채 변동 중 '
+                     '미지급금의 증감(CF2100102), 평균환율 환산', 'text')]
+    for e in agg.get('errors') or []:
+        info.append((f"누락: {e.get('company')}", e.get('reason') or '', 'text'))
+    _aio_write_section(wb, sheet, 'L5 1-2. 미지급금 증감 — 유형자산 관련 (KRW)', info,
+                       L5_PPE_PAYABLE_COLS, agg.get('rows') or [],
+                       totals_row={'krw': agg.get('krw_total') or 0})
+
+
+def build_l5_ppe_payables_excel(agg_data, output_path):
+    """L5 1-2. 유형자산 관련 미지급금 증감 합산 엑셀."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    _l5_ppe_payable_sheet(wb, agg_data, '미지급금증감')
+    wb.save(str(output_path))
+    return str(output_path)
+
+
 def build_l5_noncash_excel(agg_data, output_path):
     """L5 1-1. 비현금거래 합산 엑셀."""
     wb = Workbook()
@@ -8106,6 +8186,13 @@ def build_all_in_one_excel(year, all_aggs, output_path):
         _l5_noncash_sheets(wb, agg, 'L5_1_비현금거래_계정별', 'L5_1_비현금거래_회사별')
         sections_meta.append(('L5_1_비현금거래_계정별', '비현금거래',
                               '차변 KRW', agg.get('krw_dr_total') or 0))
+
+    # ─── L5 1-2 미지급금 증감 (WCF 유형자산 행 자산부채변동) ─
+    agg = all_aggs.get('l5_ppe_payables') or {}
+    if agg:
+        _l5_ppe_payable_sheet(wb, agg, 'L5_2_미지급금증감')
+        sections_meta.append(('L5_2_미지급금증감', '미지급금 증감(유형자산)',
+                              '합계 KRW', agg.get('krw_total') or 0))
 
     # ─── A2 유가증권 명세 ────────────────────────────────────
     agg = all_aggs.get('a2_securities') or {}
