@@ -109,7 +109,7 @@ def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
     """주석 표의 지정한 열(예: 당기말)을 빈칸으로 — 회사가 DART 편집기에서 직접 쓰는 칸.
     conf: dsd_mapping.json 의 blank = [{id, name, anchor(표 앞 문단 일부), col(열 머리글) 또는 cols: [...],
           caption(선택, 예: '(당기)' — 그 글자가 표 머리에 있는 표만)}].
-          cols 에 '*' 를 쓰면 첫 열(행 이름)을 뺀 모든 열."""
+          cols 에 '*' 를 쓰면 첫 열(행 이름)을 뺀 모든 열. optional=true 면 틀에 그 표가 없을 때 넘어간다."""
     out = []
     for b in conf or []:
         key = norm(b.get('anchor', '')).replace(' ', '')
@@ -122,8 +122,9 @@ def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
                   and len(x.rows) > 1 and (not cap or cap in norm(x.caption).replace(' ', ''))
                   and ('*' in want or any(w in x.col_headers().values() for w in want))), None)
         if t is None:
-            out.append(dict(base, row='', col=name, old='', status='error',
-                            message='DSD 에서 표를 찾지 못함'))
+            if not b.get('optional'):                # optional: 해마다 있거나 없는 표 (예: 특수관계자 21.7)
+                out.append(dict(base, row='', col=name, old='', status='error',
+                                message='DSD 에서 표를 찾지 못함'))
             continue
         heads = t.col_headers()
         cols = [c for c, h in heads.items() if (c != 0 and '*' in want) or h in want]
@@ -131,8 +132,9 @@ def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
             lab = next((x.text for x in r if x.col == 0), '')
             for cell in r:
                 if cell.col in cols:
+                    # _text: 글자 칸(회사명·'해당' 등)도 비운다 — 숫자 비교만 하면 둘 다 '숫자 없음'이라 건너뛴다
                     out.append(dict(base, row=lab, col=heads.get(cell.col, ''), old=cell.text, dsd_table=t.index,
-                                    status='ok' if not cell.text.strip() else 'changed', _cell=cell))
+                                    status='ok' if not cell.text.strip() else 'changed', _cell=cell, _text=True))
     return out
 
 
