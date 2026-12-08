@@ -10406,6 +10406,11 @@ def dsd_report_preview():
                     fs_rows['RET113'] = _ret113_ifrs(ctx, period)
                 except Exception as e:  # noqa: BLE001
                     fs_rows['RET113'] = {'error': f'IFRS 적용회사 퇴직급여 계산 실패: {e}'}
+                # 주석 20.1 사채의 유동성대체 등 — 주석합산 L5 1-1 비현금거래 계정별 차변/대변 KRW (매핑 'L5CR:코드')
+                l5 = all_aggs.get('l5_noncash') or {}
+                fs_rows['L5'] = ({'cr': {a['code']: a['krw_cr'] for a in l5.get('accounts') or []},
+                                  'dr': {a['code']: a['krw_dr'] for a in l5.get('accounts') or []}}
+                                 if 'accounts' in l5 else {'error': '주석합산 L5 비현금거래 합산 실패'})
                 # 주석 20.1 장기차입금의 유동성대체 — 패키지 CF3 제3자
                 try:
                     fs_rows['CF3'] = _cf3_third(ctx)

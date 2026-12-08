@@ -759,6 +759,12 @@ def _sys_value(report, ref):
         if cf3.get('error') or name not in cf3:
             raise KeyError(cf3.get('error') or f'패키지 CF3 합계에 {name} 이 없음 — 미리보기를 다시 실행하세요')
         return sign * float(cf3[name] or 0)
+    if stmt in ('L5CR', 'L5DR'):                         # 'L5CR:2100301,2100391' → 주석합산 L5 1-1 비현금거래 계정 대변(차변) KRW 합
+        l5 = report.get('L5') or {}
+        if l5.get('error') or not l5:
+            raise KeyError(l5.get('error') or '주석합산 L5 비현금거래 결과가 없음 — 미리보기를 다시 실행하세요')
+        side = l5['cr' if stmt == 'L5CR' else 'dr']
+        return sign * sum(float(side.get(c.strip()) or 0) for c in name.split(','))
     if stmt == 'TB':                                     # 'TB:2200501' → 연결정산표 계정 최종값
         tb = report.get('TB') or {}
         if name not in tb:
@@ -778,7 +784,9 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
     notes[]: {id, name, anchor, caption?, nth?, unit?, cells[]}
       cells[]: row (행 문구 — 그 행 앞쪽 칸 중 하나와 일치, 공백·(*1) 무시), nth (같은 문구 몇 번째),
                col (열 머리글), sys ('BS:줄이름' 또는 목록 = 합계, '#2' = 같은 이름 두 번째, '-' = 차감,
-               'TB:계정코드' = 연결정산표 계정 최종값, 'CF3:코드::증감내역' = 계열사 패키지 CF3 제3자 합)
+               'TB:계정코드' = 연결정산표 계정 최종값, 'CF3:코드::증감내역' = 계열사 패키지 CF3 제3자 합,
+               'L5CR:코드,코드' / 'L5DR:…' = 주석합산 L5 비현금거래 계정 대변/차변 KRW 합)
+               sheet (이 칸만 출처 시트 표시를 바꿀 때)
                또는 const (고정값), sign, div (나눈 뒤 원 단위 반올림), unit (기본: 표 단위), review
     틀 칸의 숫자 뒤 글자(' 원', ' 주')는 그대로 붙인다."""
     out = []
@@ -789,6 +797,7 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
         for c in tb.get('cells', []):
             refs = c.get('sys') if isinstance(c.get('sys'), list) else ([c['sys']] if c.get('sys') else [])
             item = dict(base, row=c['row'], col=c['col'], old='', new='', raw=None, status='error',
+                        sheet=c.get('sheet', base['sheet']),
                         review=bool(c.get('review')), message='',
                         expr=' + '.join(refs) if refs else str(c.get('const', '')))
             out.append(item)
