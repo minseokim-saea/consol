@@ -37,6 +37,8 @@
       row — 미리보기에 보일 이름 (기본 text), label — 숫자가 여럿일 때 각 숫자의 이름
       values — {'N2': {expr, where, sheet, unit, label}} 번호 붙은 숫자의 계산식 (쓰지 않은 항목은 문장 공통값). where = 표 cells 와 같은 행 필터
       expr — 표 cells 와 같은 계산식, unit 으로 나눠 반올림 (예: 1000000 = 백만원). 음수·0 도 그대로 숫자로.
+      fx — {expr, where, unit(기본 1000)} 문장 끝(text 바로 뒤)의 외화 문구 ' 및 USD 962천달러' 를 통화별 합으로 다시 쓴다.
+           외화가 없으면 문구를 지우고, 틀에 문구가 없으면 넣는다. 원화 숫자의 where 에는 '통화=KRW' 를 넣어 둔다.
   tables[].by_name — 표 행을 시트 행과 이름으로 맞춰 채운다 (회사별 명세 표)
       key      — 시트의 이름 열 (예: '피투자회사명')
       cols     — {DSD 열: 계산식} (예: {'당기말/장부금액': '[장부가(KRW)]'})
@@ -577,7 +579,47 @@ def plan_sentences(doc: DSDDocument, sheets: NoteSheets, conf: list, carry: bool
                 it['status'] = 'changed'
                 it['message'] = (it['message'] + ' · ' if it['message'] else '') + "단위 오타 '만원' → '백만원'"
             it['_span'] = (a, b)
+        if c.get('fx'):
+            out.append(_plan_fx(doc, sheets, c, base, m.end()))
     return out
+
+
+FX_WORD = {'USD': '달러', 'EUR': '유로', 'JPY': '엔', 'CNY': '위안', 'GBP': '파운드'}
+
+
+def _plan_fx(doc: DSDDocument, sheets: NoteSheets, c: dict, base: dict, pos: int) -> dict:
+    """문장 pos 바로 뒤의 ' 및 USD 962천달러[, EUR 5천유로]' 를 시트의 통화별 합(천 단위)으로 바꾸는 결과 한 건."""
+    f = c['fx']
+    unit = f.get('unit', 1000) or 1000
+    gap = r'(?:\s|&nbsp;|<[^>]*>)*'
+    one = gap + r'[A-Z]{3}' + gap + r'[\d,]+' + gap + '천(?:' + '|'.join(FX_WORD.values()) + ')?'
+    m = re.compile(gap + '및' + one + '(?:' + gap + ',' + one + ')*').match(doc.text, pos)
+    old = re.sub(r'\s+', ' ', re.sub(r'<[^>]*>|&nbsp;', ' ', m.group(0))).strip() if m else ''
+    it = dict(base, col='당기 외화', old=old or '(없음)', expr=f"{f.get('expr', '')} ({f.get('where', '')})",
+              sheet=c.get('sheet', ''))
+    sd = sheets.get(c.get('sheet', ''))
+    try:
+        if sd is None:
+            raise KeyError(f"시트 없음: {c.get('sheet', '')}")
+        curs = sorted({str(r.get(_key('통화')) or '').strip().upper() for r in sd.rows
+                       if _match_where(r, f.get('where', ''), getattr(sheets, 'group_keys', ()))} - {''},
+                      key=lambda x: (x != 'USD', x))
+        parts = []
+        for cur in curs:
+            raw = evaluate(sheets, c['sheet'], f['expr'], f"{f.get('where', '')}; 통화={cur}")
+            v = int(abs(raw) / unit + 0.5) * (1 if raw >= 0 else -1)
+            if v:
+                parts.append(f'{cur} {v:,}천{FX_WORD.get(cur, "")}')
+    except Exception as e:  # noqa: BLE001
+        it['message'] = str(e)
+        return it
+    new = ' 및 ' + ', '.join(parts) if parts else ''
+    tags = ''.join(re.findall(r'<[^>]*>', m.group(0))) if m else ''      # 문구 사이의 태그(줄바꿈 등)는 남긴다
+    it.update(new=new.strip() or '(없음)', status='ok' if new.strip() == old else 'changed',
+              _span=(pos, m.end() if m else pos), _raw=new + tags,
+              message='외화 보증이 없어 외화 문구를 지웁니다' if old and not parts else
+              '틀에 없던 외화 문구를 넣습니다' if parts and not old else '')
+    return it
 
 
 def apply(doc: DSDDocument, results: list[dict], selected=None) -> int:
