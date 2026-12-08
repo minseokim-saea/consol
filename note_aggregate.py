@@ -1042,6 +1042,64 @@ def extract_a2_securities_roll(file_path, code=A2_ROLL_CODE, sheet_name='WCF', m
                        'other_adjustments': adj_other}}
 
 
+L5_NONCASH_HDR_ROW_MAX = 12      # 'Dr.'/'Cr.' 머리글을 찾는 범위
+
+
+def extract_l5_noncash(file_path, sheet_name='WCF', max_row_scan=600):
+    """WCF(현금흐름 정산표) 시트의 G/H열 'Non-cash transactions' Dr./Cr. 금액을 계정별로 뽑는다.
+
+    A열 계정코드(숫자)가 있는 행 중 G 또는 H 가 0 이 아닌 행만 (합계 행은 A열이 비어 빠진다).
+    '비현금거래 정리' 같은 수기 행(A열 1·2·3)도 값이 있으면 함께 담는다.
+    items = {'rows': [{'code', 'account', 'dr', 'cr'}...], 'dr_total', 'cr_total'} (로컬 통화)
+    """
+    rows_data, err = _load_sheet_rows(file_path, sheet_name, max_row_scan, max_col=8)
+    if err:
+        return {'sheet_found': False, 'items': {}, 'error': err}
+    if rows_data is None:
+        return {'sheet_found': False, 'items': {}, 'error': None}
+
+    def num(v):
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+    def code_of(v):
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        if isinstance(v, bool) or v is None:
+            return ''
+        s = str(v).strip()
+        return s if s.isdigit() else ''
+
+    hdr = None
+    for r in sorted(rows_data):
+        if r > L5_NONCASH_HDR_ROW_MAX:
+            break
+        v = rows_data[r]
+        if str(v.get(7) or '').strip().lower().startswith('dr')                 and str(v.get(8) or '').strip().lower().startswith('cr'):
+            hdr = r
+            break
+    if hdr is None:
+        return {'sheet_found': True, 'items': {},
+                'error': "WCF 양식이 다름 (G/H열 'Dr.'/'Cr.' 머리글을 찾지 못함)"}
+
+    out = []
+    for r in sorted(rows_data):
+        if r <= hdr:
+            continue
+        v = rows_data[r]
+        code = code_of(v.get(1))
+        if not code:
+            continue
+        dr, cr = num(v.get(7)), num(v.get(8))
+        if not dr and not cr:
+            continue
+        out.append({'row': r, 'code': code, 'account': str(v.get(2) or '').strip(),
+                    'dr': dr, 'cr': cr})
+    return {'sheet_found': True, 'error': None,
+            'items': {'rows': out,
+                      'dr_total': sum(x['dr'] for x in out),
+                      'cr_total': sum(x['cr'] for x in out)}}
+
+
 A3_IP_ROLL_KEYS = ['acquisition', 'disposal', 'fair_value', 'transfer', 'depreciation',
                    'impairment', 'business_combination', 'others']
 A3_IP_ROLL_LABELS = ['취득', '처분', '공정가치 변동', '대체(비현금)', '상각', '손상', '사업결합', '기타(차이)']
@@ -7045,6 +7103,59 @@ def _aio_write_table_multi(wb, sheet_name, title, agg, col_defs, total_keys=None
                        totals_row=None)
 
 
+L5_NONCASH_ACC_COLS = [
+    ('계정코드', 12, 'code', 'text'),
+    ('계정명', 30, 'account', 'text'),
+    ('차변 Dr. (KRW)', 20, 'krw_dr', 'num'),
+    ('대변 Cr. (KRW)', 20, 'krw_cr', 'num'),
+    ('순액 Dr.−Cr. (KRW)', 20, 'krw_net', 'num'),
+    ('회사 수', 9, 'company_count', 'int'),
+    ('회사', 60, 'companies', 'text'),
+]
+L5_NONCASH_ROW_COLS = [
+    ('회사', 30, 'company', 'text'),
+    ('계정코드', 12, 'code', 'text'),
+    ('계정명', 30, 'account', 'text'),
+    ('통화', 8, 'currency', 'text'),
+    ('차변 Dr. (로컬)', 18, 'local_dr', 'num'),
+    ('대변 Cr. (로컬)', 18, 'local_cr', 'num'),
+    ('평균환율', 10, 'rate', 'rate'),
+    ('차변 Dr. (KRW)', 18, 'krw_dr', 'num'),
+    ('대변 Cr. (KRW)', 18, 'krw_cr', 'num'),
+    ('순액 (KRW)', 18, 'krw_net', 'num'),
+]
+
+
+def _l5_noncash_sheets(wb, agg, acc_sheet, row_sheet):
+    """L5 1-1 비현금거래 — 계정별 합계 시트 + 회사별 명세 시트."""
+    dr, cr = agg.get('krw_dr_total') or 0, agg.get('krw_cr_total') or 0
+    info = [('결산기간', agg.get('year'), 'text'),
+            ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
+            ('비현금거래 입력 회사 수', agg.get('with_data_count') or 0, 'int'),
+            ('출처', '회사별 패키지 WCF 시트 G/H열 (Non-cash transactions Dr./Cr.), 평균환율 환산', 'text')]
+    for u in agg.get('unbalanced') or []:
+        info.append((f"차대 불일치: {u.get('company')}",
+                     f"Dr {u.get('local_dr'):,.0f} / Cr {u.get('local_cr'):,.0f} ({u.get('currency')})", 'text'))
+    for e in agg.get('errors') or []:
+        info.append((f"누락: {e.get('company')}", e.get('reason') or '', 'text'))
+    _aio_write_section(wb, acc_sheet, 'L5 1-1. 비현금거래 — 계정별 합계 (KRW)', info,
+                       L5_NONCASH_ACC_COLS, agg.get('accounts') or [],
+                       totals_row={'krw_dr': dr, 'krw_cr': cr, 'krw_net': dr - cr})
+    _aio_write_section(wb, row_sheet, 'L5 1-1. 비현금거래 — 회사별 명세',
+                       [('결산기간', agg.get('year'), 'text')],
+                       L5_NONCASH_ROW_COLS, agg.get('rows') or [],
+                       totals_row={'krw_dr': dr, 'krw_cr': cr, 'krw_net': dr - cr})
+
+
+def build_l5_noncash_excel(agg_data, output_path):
+    """L5 1-1. 비현금거래 합산 엑셀."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    _l5_noncash_sheets(wb, agg_data, '계정별', '회사별')
+    wb.save(str(output_path))
+    return str(output_path)
+
+
 def build_all_in_one_excel(year, all_aggs, output_path):
     """모든 주석합산 결과를 단일 워크북에 시트별로 작성.
 
@@ -7988,6 +8099,13 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             col_defs, agg.get('rows') or [])
         sections_meta.append((sheet, '그외 우발부채/약정',
                               '내용 입력', agg.get('with_content_count') or 0))
+
+    # ─── L5 1-1 비현금거래 (WCF G/H) ─────────────────────────
+    agg = all_aggs.get('l5_noncash') or {}
+    if agg:
+        _l5_noncash_sheets(wb, agg, 'L5_1_비현금거래_계정별', 'L5_1_비현금거래_회사별')
+        sections_meta.append(('L5_1_비현금거래_계정별', '비현금거래',
+                              '차변 KRW', agg.get('krw_dr_total') or 0))
 
     # ─── A2 유가증권 명세 ────────────────────────────────────
     agg = all_aggs.get('a2_securities') or {}

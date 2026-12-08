@@ -48,6 +48,7 @@ from note_aggregate import (
     extract_l4_pledged_assets, build_l4_pledged_assets_excel,
     extract_l4_subsequent_events, build_l4_subsequent_events_excel,
     extract_l4_other_commitments, build_l4_other_commitments_excel,
+    extract_l5_noncash, build_l5_noncash_excel,
     extract_a2_securities, build_a2_securities_excel,
     extract_a2_securities_roll, build_a2_securities_roll_excel, A2_ROLL_KEYS,
     extract_a3_ip_roll, build_a3_ip_roll_excel, A3_IP_ROLL_KEYS, A3_IP_ROLL_CATS, A3_IP_ROLL_CODES, A2_ROLL_CODE,
@@ -4681,6 +4682,77 @@ def admin_note_aggregate_l4_other_commitments():
     return jsonify(agg_data)
 
 
+@app.route('/admin/note-aggregate/l5-noncash')
+@require_permission('note.aggregate')
+def admin_note_aggregate_l5_noncash():
+    """L5 1-1. 비현금거래 — 회사별 패키지 WCF 시트 G/H열(Non-cash transactions Dr./Cr.) 집계 JSON.
+    환산은 평균환율 (중앙 fx[avg] → 패키지 fx_avg → KRW 1.0)."""
+    year = (request.args.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+
+    per_company = _a4_process_packages(year, extract_l5_noncash, 'L5-1', rate_type='avg')
+
+    rows_out, accounts, unbalanced, errors = [], {}, [], []
+    with_data_count = 0
+    for co in per_company:
+        if co.get('error') or not co.get('sheet_found'):
+            errors.append({'company': co['company'],
+                           'reason': co.get('error') or 'WCF 시트 없음'})
+            continue
+        items = co.get('items') or {}
+        lines = items.get('rows') or []
+        if not lines:
+            continue
+        with_data_count += 1
+        cur = co.get('currency') or 'KRW'
+        rate = co.get('spot')
+        if not rate:
+            errors.append({'company': co['company'],
+                           'reason': f'{cur} 평균환율 없음 — KRW 환산 제외'})
+        for ln in lines:
+            krw_dr = ln['dr'] * rate if rate else 0.0
+            krw_cr = ln['cr'] * rate if rate else 0.0
+            rows_out.append({'company': co['company'], 'currency': cur, 'rate': rate,
+                             'code': ln['code'], 'account': ln['account'],
+                             'local_dr': ln['dr'], 'local_cr': ln['cr'],
+                             'krw_dr': krw_dr, 'krw_cr': krw_cr,
+                             'krw_net': krw_dr - krw_cr})
+            a = accounts.setdefault(ln['code'], {'code': ln['code'], 'account': ln['account'],
+                                                 'krw_dr': 0.0, 'krw_cr': 0.0, 'companies': set()})
+            if not a['account'] and ln['account']:
+                a['account'] = ln['account']
+            a['krw_dr'] += krw_dr
+            a['krw_cr'] += krw_cr
+            a['companies'].add(co['company'])
+        diff = (items.get('dr_total') or 0) - (items.get('cr_total') or 0)
+        if abs(diff) >= 1:
+            unbalanced.append({'company': co['company'], 'currency': cur,
+                               'local_dr': items.get('dr_total') or 0,
+                               'local_cr': items.get('cr_total') or 0, 'diff': diff})
+
+    acc_list = []
+    for code in sorted(accounts, key=lambda c: (len(c) < 7, c)):   # 수기 '비현금거래 정리'(1·2·3) 행은 맨 뒤
+        a = accounts[code]
+        acc_list.append({'code': code, 'account': a['account'],
+                         'krw_dr': a['krw_dr'], 'krw_cr': a['krw_cr'],
+                         'krw_net': a['krw_dr'] - a['krw_cr'],
+                         'company_count': len(a['companies']),
+                         'companies': ', '.join(sorted(a['companies']))})
+    rows_out.sort(key=lambda r: (r['company'] or '', r['code']))
+    agg_data = {
+        'year': year, 'scanned': len(per_company), 'with_data_count': with_data_count,
+        'rate_type': 'avg',
+        'accounts': acc_list, 'rows': rows_out,
+        'krw_dr_total': sum(a['krw_dr'] for a in acc_list),
+        'krw_cr_total': sum(a['krw_cr'] for a in acc_list),
+        'unbalanced': unbalanced,
+        'errors': errors,
+    }
+    _attach_l4_excel(agg_data, year, build_l5_noncash_excel, 'L5_1_비현금거래', 'L5-1')
+    return jsonify(agg_data)
+
+
 @app.route('/admin/note-aggregate/a2-securities')
 @require_permission('note.aggregate')
 def admin_note_aggregate_a2_securities():
@@ -8261,6 +8333,7 @@ _NOTE_AGGREGATE_SECTIONS = [
     ('l4_pledged_assets',        'l4-pledged-assets'),
     ('l4_subsequent_events',     'l4-subsequent-events'),
     ('l4_other_commitments',     'l4-other-commitments'),
+    ('l5_noncash',               'l5-noncash'),
     ('a2_securities',            'a2-securities'),
     ('a2_securities_roll',       'a2-securities-roll'),
     ('a3_investment_pl',         'a3-investment-pl'),
