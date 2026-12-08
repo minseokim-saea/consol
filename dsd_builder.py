@@ -13,6 +13,7 @@
     nth      — 같은 앵커 뒤 몇 번째 표인지 (기본 1)
     caption  — 단위표 문구로 추가 구분 (예: "(당기)") — 선택
     sheet    — 주석합산 시트명 (셀별로 덮어쓸 수 있음)
+    paused   — true 면 이 표는 채우지 않는다 (규칙은 남겨 두고 잠시 끌 때. 보통 blank 에 빈칸 규칙을 함께 둔다)
     where    — 표 공통 필터 (셀별 where 와 AND)
     unit     — 나눌 단위 (기본 1000 = 천원)
     cells[]:
@@ -408,6 +409,8 @@ def plan(doc: DSDDocument, sheets: NoteSheets, mapping: dict) -> list[dict]:
     names = list(mapping.get('_group_companies') or []) + list(mapping.get('group_aliases') or [])
     sheets.group_keys = {_co_key(n) for n in names if _co_key(n)}
     for t in mapping.get('tables', []):
+        if t.get('paused'):              # 잠시 끈 표 (예: 주석 22 — 패키지 수정 전까지 빈칸)
+            continue
         base = {'table_id': t.get('id', ''), 'table_name': t.get('name', '')}
         tbl = doc.find_table(t['anchor'], int(t.get('nth', 1)), t.get('caption', ''))
         if t.get('by_name'):
