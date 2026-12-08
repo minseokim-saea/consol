@@ -46,7 +46,9 @@
       {"row": "유형자산의 투자부동산대체", "col": "당기", "sys": "-PPEROLL:to_investment_property:total",
        "sheet": "주석합산 F1 순액 변동표 — 투자부동산으로 대체 합계 (수기조정 후)"},
       {"row": "사용권자산의 증가", "col": "당기", "sys": "AGG:a5_rou_changes:krw_acquisition",
-       "sheet": "주석합산 A5 1. 사용권자산 변동 — 취득 합계 (KRW)"}
+       "sheet": "주석합산 A5 1. 사용권자산 변동 — 취득 합계 (KRW)"},
+      {"row": "단기대여금의 장기대여금 대체", "col": "당기", "sys": "-CF1:1110401::유동성대체",
+       "sheet": "패키지 CF1 (제3자) — 단기대여금 유동성대체 (부호 반대)"}
      ]},
     {"id": "23.2.1", "name": "리스부채", "anchor": "현재 리스부채의 내역",
      "cells": [
