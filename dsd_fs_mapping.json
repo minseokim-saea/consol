@@ -44,7 +44,9 @@
       {"row": "건설중인자산의 본계정대체", "col": "당기", "sys": "-F1:cost:1220411:cip_transfer",
        "sheet": "주석합산 F1 유형자산 변동 — 취득가액 건설중인자산 (연결조정 반영 후)"},
       {"row": "유형자산의 투자부동산대체", "col": "당기", "sys": "-PPEROLL:to_investment_property:total",
-       "sheet": "주석합산 F1 순액 변동표 — 투자부동산으로 대체 합계 (수기조정 후)"}
+       "sheet": "주석합산 F1 순액 변동표 — 투자부동산으로 대체 합계 (수기조정 후)"},
+      {"row": "사용권자산의 증가", "col": "당기", "sys": "AGG:a5_rou_changes:krw_acquisition",
+       "sheet": "주석합산 A5 1. 사용권자산 변동 — 취득 합계 (KRW)"}
      ]},
     {"id": "23.2.1", "name": "리스부채", "anchor": "현재 리스부채의 내역",
      "cells": [

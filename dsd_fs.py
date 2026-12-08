@@ -780,6 +780,12 @@ def _sys_value(report, ref):
         if key not in roll:
             raise KeyError(f'주석합산 {"F1 유형자산" if stmt == "PPEROLL" else "F2 무형자산"} 순액 변동표에 {key} 줄이 없음')
         return sign * float((roll[key] or {}).get(col or 'total') or 0)
+    if stmt == 'AGG':                                    # 'AGG:a5_rou_changes:krw_acquisition' → 주석합산 항목의 KRW 합계값
+        key, _, field = name.partition(':')
+        agg = (report.get('AGG') or {}).get(key)
+        if agg is None or field not in agg:
+            raise KeyError(f'주석합산 {key} 결과에 {field} 이 없음 — 미리보기를 다시 실행하세요')
+        return sign * float(agg[field] or 0)
     if stmt == 'TB':                                     # 'TB:2200501' → 연결정산표 계정 최종값
         tb = report.get('TB') or {}
         if name not in tb:
@@ -802,7 +808,8 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
                'TB:계정코드' = 연결정산표 계정 최종값, 'CF3:코드::증감내역' = 계열사 패키지 CF3 제3자 합,
                'L5CR:코드,코드' / 'L5DR:…' = 주석합산 L5 비현금거래 계정 대변/차변 KRW 합,
                'F1:섹션:코드:항목' = 주석합산 F1 유형자산 변동 계정별 항목 (연결조정 반영 후),
-               'PPEROLL:줄:열' / 'INTROLL:…' = 주석합산 F1/F2 순액 변동표 (수기조정 후, 열 기본 total))
+               'PPEROLL:줄:열' / 'INTROLL:…' = 주석합산 F1/F2 순액 변동표 (수기조정 후, 열 기본 total),
+               'AGG:항목키:krw_…' = 주석합산 항목의 KRW 합계값 (app 미리보기에서 넣는 항목만))
                sheet (이 칸만 출처 시트 표시를 바꿀 때)
                또는 const (고정값), sign, div (나눈 뒤 원 단위 반올림), unit (기본: 표 단위), review
     틀 칸의 숫자 뒤 글자(' 원', ' 주')는 그대로 붙인다."""
