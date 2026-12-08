@@ -10433,6 +10433,11 @@ def dsd_report_preview():
                     fs_rows['TAX18'] = {'error': f'법인세 연결조정 계산 실패: {e}'}
                 # 주석 8.1 유형자산 변동 — 주석합산 F1 순액 변동표 '수기조정 후'
                 # 주석 9.1 무형자산 변동 — 주석합산 F2 순액 변동표 '수기조정 후'
+                # 주석 20.1 건설중인자산의 본계정대체 — 주석합산 F1 섹션별 계정 행 '연결조정 반영 후' (매핑 'F1:섹션:코드:항목')
+                f1 = all_aggs.get('f1_ppe') or {}
+                fs_rows['F1'] = ({s['key']: {r['code']: r for r in (s.get('after_rows') or s.get('rows') or [])}
+                                  for s in f1['sections']}
+                                 if f1.get('sections') else {'error': '주석합산 F1 유형자산 변동 합산 실패'})
                 for fk, ak in (('PPEROLL', 'f1_ppe'), ('INTROLL', 'f2_intangible')):
                     fs_rows[fk] = {r['key']: r.get('values') or {}
                                    for r in ((all_aggs.get(ak) or {}).get('net_table') or {}).get('rows') or []}

@@ -765,6 +765,15 @@ def _sys_value(report, ref):
             raise KeyError(l5.get('error') or '주석합산 L5 비현금거래 결과가 없음 — 미리보기를 다시 실행하세요')
         side = l5['cr' if stmt == 'L5CR' else 'dr']
         return sign * sum(float(side.get(c.strip()) or 0) for c in name.split(','))
+    if stmt == 'F1':                                     # 'F1:cost:1220411:cip_transfer' → 주석합산 F1 섹션·계정 항목 KRW (연결조정 반영 후)
+        f1 = report.get('F1') or {}
+        if f1.get('error') or not f1:
+            raise KeyError(f1.get('error') or '주석합산 F1 유형자산 변동 결과가 없음 — 미리보기를 다시 실행하세요')
+        sec, code, key = name.split(':')
+        row = (f1.get(sec) or {}).get(code)
+        if row is None:
+            raise KeyError(f'주석합산 F1 {sec} 표에 계정 {code} 이 없음')
+        return sign * float(row.get(f'krw_{key}') or 0)
     if stmt == 'TB':                                     # 'TB:2200501' → 연결정산표 계정 최종값
         tb = report.get('TB') or {}
         if name not in tb:
@@ -785,7 +794,8 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
       cells[]: row (행 문구 — 그 행 앞쪽 칸 중 하나와 일치, 공백·(*1) 무시), nth (같은 문구 몇 번째),
                col (열 머리글), sys ('BS:줄이름' 또는 목록 = 합계, '#2' = 같은 이름 두 번째, '-' = 차감,
                'TB:계정코드' = 연결정산표 계정 최종값, 'CF3:코드::증감내역' = 계열사 패키지 CF3 제3자 합,
-               'L5CR:코드,코드' / 'L5DR:…' = 주석합산 L5 비현금거래 계정 대변/차변 KRW 합)
+               'L5CR:코드,코드' / 'L5DR:…' = 주석합산 L5 비현금거래 계정 대변/차변 KRW 합,
+               'F1:섹션:코드:항목' = 주석합산 F1 유형자산 변동 계정별 항목 (연결조정 반영 후))
                sheet (이 칸만 출처 시트 표시를 바꿀 때)
                또는 const (고정값), sign, div (나눈 뒤 원 단위 반올림), unit (기본: 표 단위), review
     틀 칸의 숫자 뒤 글자(' 원', ' 주')는 그대로 붙인다."""
