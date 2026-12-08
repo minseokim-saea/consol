@@ -4960,6 +4960,30 @@ def _dep84_sga_less(ctx):
 AMORT92_CASH_CODES = ('4300302', '5300302')
 
 
+# 주석 20.1 장기차입금의 유동성대체 = 계열사 패키지 CF3 유동성장기차입금(2100201) '유동성대체' 제3자 합
+CF3_NOTE_KEYS = ('2100201::유동성대체',)
+
+
+def _cf3_third(ctx):
+    """하위 연결그룹까지 내려가며 회사 패키지 CF3 제3자 금액을 더한다 (원). 반환 {키: 합계, 'by': {키: {회사: 금액}}}"""
+    out = {k: 0.0 for k in CF3_NOTE_KEYS}
+    out['by'] = {k: {} for k in CF3_NOTE_KEYS}
+
+    def walk(c):
+        sheet = ((c.get('agg') or {}).get('sheets') or {}).get('CF3_제3자') or {}
+        files = {f.get('company') for f in c.get('files') or []}
+        for k in CF3_NOTE_KEYS:
+            for co, v in ((sheet.get(k) or {}).get('by_company') or {}).items():
+                if co in files and v:                    # 회사 패키지만 (하위 그룹 열 제외)
+                    out[k] += float(v)
+                    out['by'][k][co] = out['by'][k].get(co, 0.0) + float(v)
+        for ru in c.get('rollups') or []:
+            walk(ru['sub_result'])
+
+    walk(ctx)
+    return out
+
+
 # 주석 11.3 퇴직급여에서 빼는 IFRS 적용회사 (확정급여채무는 12번 주석) — 태림·쌍용 연결그룹 전체와 인디에프
 RET113_GROUPS, RET113_COMPANIES = ('태림', '쌍용'), ('인디에프',)
 RET113_CASH_CODES, RET113_SGA_CODE = ('4300104', '5200104'), '4300104'
@@ -10309,6 +10333,11 @@ def dsd_report_preview():
                     fs_rows['RET113'] = _ret113_ifrs(ctx, period)
                 except Exception as e:  # noqa: BLE001
                     fs_rows['RET113'] = {'error': f'IFRS 적용회사 퇴직급여 계산 실패: {e}'}
+                # 주석 20.1 장기차입금의 유동성대체 — 패키지 CF3 제3자
+                try:
+                    fs_rows['CF3'] = _cf3_third(ctx)
+                except Exception as e:  # noqa: BLE001
+                    fs_rows['CF3'] = {'error': f'패키지 CF3 합산 실패: {e}'}
                 # 주석 16 매출원가 — 당기제품제조원가
                 try:
                     fs_rows['COGS16'] = _cogs16_mfg(ctx)

@@ -754,6 +754,11 @@ def _sys_value(report, ref):
     sign = -1 if ref.startswith('-') else 1
     ref = ref.lstrip('-')
     stmt, _, name = ref.partition(':')
+    if stmt == 'CF3':                                    # 'CF3:2100201::유동성대체' → 계열사 패키지 CF3 제3자 합 (app._cf3_third)
+        cf3 = report.get('CF3') or {}
+        if cf3.get('error') or name not in cf3:
+            raise KeyError(cf3.get('error') or f'패키지 CF3 합계에 {name} 이 없음 — 미리보기를 다시 실행하세요')
+        return sign * float(cf3[name] or 0)
     if stmt == 'TB':                                     # 'TB:2200501' → 연결정산표 계정 최종값
         tb = report.get('TB') or {}
         if name not in tb:
@@ -773,7 +778,7 @@ def plan_notes(doc: DSDDocument, report: dict, conf: list) -> list[dict]:
     notes[]: {id, name, anchor, caption?, nth?, unit?, cells[]}
       cells[]: row (행 문구 — 그 행 앞쪽 칸 중 하나와 일치, 공백·(*1) 무시), nth (같은 문구 몇 번째),
                col (열 머리글), sys ('BS:줄이름' 또는 목록 = 합계, '#2' = 같은 이름 두 번째, '-' = 차감,
-               'TB:계정코드' = 연결정산표 계정 최종값)
+               'TB:계정코드' = 연결정산표 계정 최종값, 'CF3:코드::증감내역' = 계열사 패키지 CF3 제3자 합)
                또는 const (고정값), sign, div (나눈 뒤 원 단위 반올림), unit (기본: 표 단위), review
     틀 칸의 숫자 뒤 글자(' 원', ' 주')는 그대로 붙인다."""
     out = []
