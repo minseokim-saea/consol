@@ -5717,6 +5717,17 @@ def _a5_rou_attach_consol_adj(agg, year):
     }
 
 
+def _a5_rou_after_flat(agg):
+    """사용권자산 변동 연결조정 반영 후 값을 DSD 매핑용 평평한 키로 — krw_after_{자산종류}_{항목}.
+    자료가 없는 자산종류도 0 으로 둔다 (틀의 행을 '-' 로). 연결조정 결과가 없으면 빈 dict (매핑이 오류로 표시)."""
+    ca = agg.get('consol_adj') or {}
+    if 'after_rows' not in ca:
+        return {}
+    by = {r['asset_key']: r for r in ca['after_rows']}
+    return {f'krw_after_{ak}_{k}': float((by.get(ak) or {}).get(f'krw_{k}') or 0)
+            for ak in _A5_ASSET_KEYS_LIST for k in A5_ROU_ITEM_KEYS}
+
+
 @app.route('/admin/note-aggregate/a5-rou-changes/manual-adj', methods=['POST'])
 @require_permission('note.aggregate')
 def admin_note_aggregate_a5_rou_manual_adj():
@@ -10577,6 +10588,9 @@ def dsd_report_preview():
                 fs_rows['AGG'] = {ak: {k: v for k, v in (all_aggs.get(ak) or {}).items()
                                        if k.startswith('krw_') and isinstance(v, (int, float))}
                                   for ak in ('a5_rou_changes', 'l5_ppe_payables') if all_aggs.get(ak)}
+                # 주석 23.1.1 사용권자산 변동 (당기) — 자산종류별 연결조정 반영 후 (매핑 'AGG:a5_rou_changes:krw_after_부동산키_항목')
+                if 'a5_rou_changes' in fs_rows['AGG']:
+                    fs_rows['AGG']['a5_rou_changes'].update(_a5_rou_after_flat(all_aggs['a5_rou_changes']))
                 # 주석 20.1 사채의 유동성대체 등 — 주석합산 L5 1-1 비현금거래 계정별 차변/대변 KRW (매핑 'L5CR:코드')
                 l5 = all_aggs.get('l5_noncash') or {}
                 fs_rows['L5'] = ({'cr': {a['code']: a['krw_cr'] for a in l5.get('accounts') or []},
