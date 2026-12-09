@@ -4974,8 +4974,8 @@ _A5_S1_COLS = [   # 1번 사용권자산 변동
 
 
 _A5_ASSET_TOTAL_COLS = [   # 1번 사용권자산 변동 — 자산종류별 KRW 합계
-    ('자산 종류',    18, 'asset_label',      'text'),
-    ('회사 수',      10, 'companies',        'int'),
+    ('자산 종류',    26, 'asset_label',      'text'),
+    ('회사 수',      10, 'companies',        'numn'),
     ('기초(KRW)',    18, 'krw_beginning',    'num'),
     ('취득(KRW)',    18, 'krw_acquisition',  'num'),
     ('처분(KRW)',    18, 'krw_disposal',     'num'),
@@ -4988,13 +4988,26 @@ _A5_ASSET_TOTAL_COLS = [   # 1번 사용권자산 변동 — 자산종류별 KRW
 def _a5_rou_asset_sheet(wb, agg, sheet):
     """사용권자산 변동 — 자산종류별 KRW 합계 시트 (마지막 줄 = 전체 합계)."""
     keys = ['beginning', 'acquisition', 'disposal', 'depreciation', 'others', 'ending']
-    _aio_write_section(wb, sheet, 'A5 1. 사용권자산의 변동내역 — 자산종류별 합계',
-        [('결산기간', agg.get('year'), 'text'),
-         ('입력 회사 수', agg.get('with_data_count') or 0, 'int'),
-         ('기말잔액 KRW', agg.get('krw_ending') or 0, 'num')],
-        _A5_ASSET_TOTAL_COLS, agg.get('total_by_asset') or [],
-        totals_row=dict({'asset_label': '합계'},
-                        **{f'krw_{k}': agg.get(f'krw_{k}') or 0 for k in keys}))
+    base_total = dict({'asset_label': '합계'}, **{f'krw_{k}': agg.get(f'krw_{k}') or 0 for k in keys})
+    info = [('결산기간', agg.get('year'), 'text'),
+            ('입력 회사 수', agg.get('with_data_count') or 0, 'int'),
+            ('기말잔액 KRW', agg.get('krw_ending') or 0, 'num')]
+    ca = agg.get('consol_adj') or {}
+    adj_rows = [r for r in ca.get('rows') or [] if r.get('manual')]
+    if not adj_rows:                    # 연결조정 없음 — 자산종류별 + 합계
+        _aio_write_section(wb, sheet, 'A5 1. 사용권자산의 변동내역 — 자산종류별 합계', info,
+                           _A5_ASSET_TOTAL_COLS, agg.get('total_by_asset') or [], totals_row=base_total)
+        return
+    info += [('연결정산표 사용권자산 연결조정+내부거래', ca.get('target_ending') or 0, 'num'),
+             ('기말 연결조정 합계', (ca.get('total') or {}).get('krw_ending') or 0, 'num')]
+    lab = lambda r, suf: dict(r, asset_label=f"{r['asset_label']} {suf}", companies=None)
+    rows = (list(agg.get('total_by_asset') or []) + [base_total]
+            + [lab(r, '연결조정') for r in adj_rows]
+            + [dict(ca.get('total') or {}, asset_label='연결조정 합계')]
+            + [lab(r, '연결조정 반영 후') for r in ca.get('after_rows') or []])
+    _aio_write_section(wb, sheet, 'A5 1. 사용권자산의 변동내역 — 자산종류별 합계 · 연결조정', info,
+                       _A5_ASSET_TOTAL_COLS, rows,
+                       totals_row=dict(ca.get('after_total') or {}, asset_label='연결조정 반영 후 합계'))
 
 
 def build_a5_rou_changes_excel(agg_data, output_path):

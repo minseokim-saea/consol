@@ -5646,6 +5646,118 @@ def admin_note_aggregate_a4_contract_balance():
 _A5_ASSET_KEYS_LIST = ['property', 'vehicle', 'equipment', 'others']
 _A5_ASSET_LABELS = {'property': '부동산', 'vehicle': '차량운반구',
                     'equipment': '건설장비', 'others': '기타'}
+A5_ROU_ITEM_KEYS = ['beginning', 'acquisition', 'disposal', 'depreciation', 'others', 'ending']
+A5_ROU_ITEM_LABELS = {'beginning': '기초', 'acquisition': '취득', 'disposal': '처분',
+                      'depreciation': '상각', 'others': '기타', 'ending': '기말'}
+A5_ROU_CODE = '1240610'          # 사용권자산 (감가상각누계액 포함 순액)
+A5_ROU_TOL = 1.0                 # 기말 연결조정 합계 대조 허용 차이 (원)
+
+
+def _a5_rou_journal_target(period):
+    """그 기간 각 연결그룹 연결정산표의 사용권자산(1240610) 연결조정 · 내부거래 (차변 − 대변, KRW).
+    반환: (합계, [{group, adj, inter, total}], 분개가 있는 그룹 수)"""
+    from consol_schema import get_journal as _gj
+    groups, total, n = [], 0.0, 0
+    for g in consol_list_groups():
+        rec = _gj(g['id'], period) or {}
+        if (rec.get('adjustment_entries') or rec.get('intercompany_entries')):
+            n += 1
+        sums = {}
+        for kind, key in (('adj', 'adjustment_entries'), ('inter', 'intercompany_entries')):
+            v = 0.0
+            for e in rec.get(key) or []:
+                if str(e.get('debit_code') or '').strip() == A5_ROU_CODE:
+                    v += float(e.get('debit_amt') or 0)
+                if str(e.get('credit_code') or '').strip() == A5_ROU_CODE:
+                    v -= float(e.get('credit_amt') or 0)
+            sums[kind] = v
+        if abs(sums['adj']) >= 0.5 or abs(sums['inter']) >= 0.5:
+            groups.append({'group': g.get('name') or g['id'], 'adj': sums['adj'], 'inter': sums['inter'],
+                           'total': sums['adj'] + sums['inter']})
+            total += sums['adj'] + sums['inter']
+    return total, groups, n
+
+
+def _a5_rou_manual_adj(year):
+    """{자산종류: {항목: 금액}} — 사용권자산 변동내역 자산종류별 연결조정 수기값."""
+    data = _load_note_agg_manuals()
+    out = {}
+    for ak, vals in ((data.get('a5_rou_adj') or {}).get(year) or {}).items():
+        out[ak] = {k: float(v) for k, v in (vals or {}).items() if v is not None}
+    return out
+
+
+def _a5_rou_attach_consol_adj(agg, year):
+    """자산종류별 합계 아래 — 자산종류별 연결조정(모두 수기) / 연결조정 반영 후.
+      기말 연결조정 합계 = 각 연결그룹 연결정산표 사용권자산(1240610) 연결조정 + 내부거래 — 저장할 때 대조
+      기초 = 수기 (전기 자료가 없어 대조하지 않음)"""
+    target, groups, n = _a5_rou_journal_target(year)
+    manual_all = _a5_rou_manual_adj(year)
+    keys = A5_ROU_ITEM_KEYS
+    base = {a['asset_key']: a for a in agg.get('total_by_asset') or []}
+    rows, after = [], []
+    for ak in _A5_ASSET_KEYS_LIST:
+        m = manual_all.get(ak) or {}
+        r = dict({'asset_key': ak, 'asset_label': _A5_ASSET_LABELS[ak], 'manual': m},
+                 **{f'krw_{k}': m.get(k, 0.0) for k in keys})
+        rows.append(r)
+        b = base.get(ak) or {}
+        if b or m:
+            after.append(dict({'asset_key': ak, 'asset_label': _A5_ASSET_LABELS[ak],
+                               'companies': b.get('companies')},
+                              **{f'krw_{k}': (b.get(f'krw_{k}') or 0.0) + r[f'krw_{k}'] for k in keys}))
+    tot = lambda rs: {f'krw_{k}': sum(x[f'krw_{k}'] for x in rs) for k in keys}
+    adj_total = tot(rows)
+    diff = adj_total['krw_ending'] - target
+    agg['consol_adj'] = {
+        'code': A5_ROU_CODE, 'target_ending': target, 'groups': groups, 'journal_groups': n,
+        'rows': rows, 'total': adj_total, 'has_manual': bool(manual_all),
+        'ending_diff': diff, 'ending_ok': abs(diff) < A5_ROU_TOL,
+        'after_rows': after, 'after_total': tot(after),
+    }
+
+
+@app.route('/admin/note-aggregate/a5-rou-changes/manual-adj', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_a5_rou_manual_adj():
+    """사용권자산 변동내역 자산종류별 연결조정 수기 입력 — {year, values: {자산종류: {beginning, ..., ending}}}.
+    그 기간 값을 통째로 바꾼다 (빈값인 항목은 지움). 값이 있으면 기말 연결조정 합계가
+    연결정산표 사용권자산(1240610) 연결조정 + 내부거래와 같아야 저장한다. 모두 비우면 삭제."""
+    body = request.get_json(silent=True) or {}
+    year = (body.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    vals = {}
+    for ak, items in (body.get('values') or {}).items():
+        if ak not in _A5_ASSET_LABELS:
+            return jsonify({'error': f'자산 종류가 올바르지 않습니다: {ak}'}), 400
+        for k, raw in (items or {}).items():
+            if k not in A5_ROU_ITEM_KEYS or raw in (None, ''):
+                continue
+            try:
+                vals.setdefault(ak, {})[k] = _parse_manual_amount(raw)
+            except ValueError:
+                return jsonify({'error': f'{_A5_ASSET_LABELS[ak]} {A5_ROU_ITEM_LABELS[k]}: 금액을 숫자로 입력해주세요.'}), 400
+    if vals:
+        target, _groups, _n = _a5_rou_journal_target(year)
+        ending = sum(v.get('ending', 0.0) for v in vals.values())
+        if abs(ending - target) >= A5_ROU_TOL:
+            return jsonify({'error': (f'기말 연결조정 합계 {ending:,.0f}원이 연결정산표 사용권자산({A5_ROU_CODE}) '
+                                      f'연결조정 + 내부거래 {target:,.0f}원과 다릅니다 (차이 {ending - target:,.0f}원). '
+                                      '저장하지 않았습니다.'),
+                            'target_ending': target, 'ending': ending}), 400
+    with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
+        data = _load_note_agg_manuals()
+        sec = data.setdefault('a5_rou_adj', {})
+        if vals:
+            sec[year] = vals
+        else:
+            sec.pop(year, None)
+        if not sec:
+            data.pop('a5_rou_adj', None)
+        _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
+    print(f'[주석합산 A5-1] 연결조정 수기 {year} = {vals} ({session.get("username")})', flush=True)
+    return jsonify({'ok': True, 'year': year, 'values': vals})
 
 
 @app.route('/admin/note-aggregate/a5-rou-changes')
@@ -5722,6 +5834,7 @@ def admin_note_aggregate_a5_rou_changes():
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'A5 시트 없음'} for r in errors],
     }
+    _a5_rou_attach_consol_adj(agg_data, year)
     _attach_l4_excel(agg_data, year, build_a5_rou_changes_excel,
                      'A5_사용권자산변동', 'A5-1')
     return jsonify(agg_data)

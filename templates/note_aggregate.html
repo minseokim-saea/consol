@@ -3540,6 +3540,107 @@ function renderL5PpePayables(data) {
   area.innerHTML = summary + errBlock + block;
 }
 
+// 사용권자산 변동 자산종류별 합계 아래 — 자산종류별 연결조정(모두 수기) / 연결조정 반영 후
+//   기말 연결조정 합계 = 각 연결그룹 연결정산표 사용권자산(1240610) 연결조정 + 내부거래 — 다르면 저장 안 됨
+function a5RouAdjRows(data, itemLabels) {
+  const ca = data.consol_adj;
+  if (!ca) return '';
+  const inp = (r, k) => {
+    const m = r.manual || {};
+    return `<input type="text" class="form-control form-control-sm text-end mt-1 a5rou-adj-inp"
+             data-asset="${escHtml(r.asset_key)}" data-key="${k}" style="min-width:110px"
+             placeholder="${k === 'beginning' ? '기초 수기 (원)' : '수기 (원)'}" oninput="a5RouAdjCheck()"
+             value="${m[k] === undefined || m[k] === null ? '' : escHtml(String(m[k]))}">`;
+  };
+  const adjRows = (ca.rows || []).map(r => `
+    <tr class="table-light">
+      <td>${escHtml(r.asset_label)} 연결조정</td>
+      <td></td>
+      ${itemLabels.map(([k]) => `<td class="num"><div>${fmtNum(r['krw_'+k] || 0, 0)}</div>${inp(r, k)}</td>`).join('')}
+    </tr>`).join('');
+  const t = ca.total || {}, at = ca.after_total || {};
+  const sumRow = (label, b, cls) => `
+    <tr class="${cls}">
+      <td><strong>${escHtml(label)}</strong></td>
+      <td></td>
+      ${itemLabels.map(([k]) => `<td class="num ${k==='ending'?'num-krw':''}"><strong>${fmtNum(b['krw_'+k] || 0, 0)}</strong></td>`).join('')}
+    </tr>`;
+  const afterRows = (ca.after_rows || []).map(r => `
+    <tr>
+      <td><span class="badge bg-secondary">${escHtml(r.asset_label)}</span> 연결조정 반영 후</td>
+      <td class="num text-muted">${r.companies || ''}</td>
+      ${itemLabels.map(([k]) => `<td class="num ${k==='ending'?'num-krw':''}">${fmtNum(r['krw_'+k] || 0, 0)}</td>`).join('')}
+    </tr>`).join('');
+  return adjRows + sumRow('연결조정 합계', t, 'table-light')
+    + afterRows + sumRow('연결조정 반영 후 합계', at, 'table-light');
+}
+
+function a5RouAdjFoot(data) {
+  const ca = data.consol_adj;
+  if (!ca) return '';
+  const grp = (ca.groups || []).map(g => `${escHtml(g.group)} — 연결조정 ${fmtNum(g.adj, 0)} · 내부거래 ${fmtNum(g.inter, 0)}`).join('<br>');
+  const state = !ca.has_manual ? '<span class="text-muted">아직 입력한 연결조정이 없습니다.</span>'
+    : ca.ending_ok ? '<span class="text-success"><i class="bi bi-check-circle me-1"></i>저장된 기말 연결조정 합계가 연결정산표와 같습니다.</span>'
+    : `<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>저장된 기말 연결조정 합계가 연결정산표와 ${fmtNum(ca.ending_diff, 0)}원 다릅니다.</span>`;
+  return `
+    <div class="px-3 py-2 small border-top" id="a5RouAdjFoot" data-target="${ca.target_ending || 0}">
+      <div class="d-flex flex-wrap align-items-center gap-3">
+        <span>기말 연결조정 합계는 연결정산표 사용권자산(${escHtml(ca.code)}) 연결조정 + 내부거래
+          <strong>${fmtNum(ca.target_ending || 0, 0)}</strong>원과 같아야 저장됩니다. 기초는 대조하지 않습니다.</span>
+        <span id="a5RouAdjLive"></span>
+        <button class="btn btn-sm btn-primary ms-auto" type="button" onclick="saveA5RouManualAdj()">
+          <i class="bi bi-save me-1"></i>연결조정 저장</button>
+      </div>
+      <div class="mt-1">${state}</div>
+      ${grp ? `<div class="mt-1 text-muted">${grp}</div>`
+            : `<div class="mt-1 text-muted">${ca.journal_groups ? '연결정산표에 사용권자산 연결조정·내부거래가 없습니다.' : '이 기간 연결조정분개가 없습니다.'}</div>`}
+    </div>`;
+}
+
+function a5RouParse(v) {
+  let t = String(v || '').replace(/[,\s]/g, '');
+  if (!t) return 0;
+  let neg = false;
+  if (/^[(（].*[)）]$/.test(t)) { t = t.slice(1, -1); neg = true; }
+  const n = Number(t);
+  return isNaN(n) ? NaN : (neg ? -Math.abs(n) : n);
+}
+
+function a5RouAdjCheck() {
+  const foot = document.getElementById('a5RouAdjFoot');
+  const live = document.getElementById('a5RouAdjLive');
+  if (!foot || !live) return;
+  let sum = 0, bad = false;
+  document.querySelectorAll('.a5rou-adj-inp[data-key="ending"]').forEach(el => {
+    const n = a5RouParse(el.value);
+    if (isNaN(n)) bad = true; else sum += n;
+  });
+  const diff = sum - Number(foot.dataset.target || 0);
+  live.innerHTML = bad ? '<span class="text-danger">기말 입력에 숫자가 아닌 값이 있습니다.</span>'
+    : Math.abs(diff) < 1 ? `<span class="text-success">입력한 기말 합계 ${fmtNum(sum, 0)} — 일치</span>`
+    : `<span class="text-danger">입력한 기말 합계 ${fmtNum(sum, 0)} — 차이 ${fmtNum(diff, 0)}</span>`;
+}
+
+async function saveA5RouManualAdj() {
+  const year = document.getElementById('yearSelect').value;
+  const values = {};
+  document.querySelectorAll('.a5rou-adj-inp').forEach(el => {
+    const v = (el.value || '').trim();
+    if (v === '') return;
+    (values[el.dataset.asset] = values[el.dataset.asset] || {})[el.dataset.key] = v;
+  });
+  try {
+    const res = await fetch('/admin/note-aggregate/a5-rou-changes/manual-adj', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({year: year, values: values}),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
+    selectAgg('a5-rou-changes');
+    runAgg();
+  } catch (e) { alert('저장 실패: ' + e); }
+}
+
 function renderA5RouChanges(data) {
   const area = document.getElementById('resultArea');
   const rows = data.rows || [];
@@ -3603,9 +3704,11 @@ function renderA5RouChanges(data) {
               <td class="num"></td>
               ${itemLabels.map(([k, _]) => `<td class="num ${k==='ending'?'num-krw':''}">${fmtNum(data['krw_'+k] || 0, 0)}</td>`).join('')}
             </tr>
+            ${a5RouAdjRows(data, itemLabels)}
           </tbody>
         </table>
       </div>
+      ${a5RouAdjFoot(data)}
     </div>`;
 
   if (!rows.length) {
