@@ -10864,6 +10864,14 @@ def dsd_report_preview():
                 lpl = (all_aggs.get('a5_lease_pl') or {}).get('totals_by_item_krw')
                 if isinstance(lpl, dict):
                     fs_rows['AGG']['a5_lease_pl'] = {f'krw_{k}': float(v or 0) for k, v in lpl.items()}
+                # 주석 24.2 충당부채 변동 — 주석합산 L6 1. 구분별 연결조정·수기조정 반영 후
+                #   (매핑 'AGG:l6_provisions:krw_after_구분_항목'). 연결조정을 못 구했으면 넣지 않음 (매핑이 오류로 표시)
+                l6 = all_aggs.get('l6_provisions') or {}
+                if l6.get('has_consol'):
+                    by = {c.get('cat'): c for c in l6.get('cat_totals') or []}
+                    fs_rows['AGG']['l6_provisions'] = {
+                        f'krw_after_{cat}_{k}': float((by.get(cat) or {}).get(f'after_krw_{k}') or 0)
+                        for cat, _l in L6_PROV_CATS for k in L6_PROV_KEYS}
                 # 주석 20.1 사채의 유동성대체 등 — 주석합산 L5 1-1 비현금거래 계정별 차변/대변 KRW (매핑 'L5CR:코드')
                 l5 = all_aggs.get('l5_noncash') or {}
                 fs_rows['L5'] = ({'cr': {a['code']: a['krw_cr'] for a in l5.get('accounts') or []},
