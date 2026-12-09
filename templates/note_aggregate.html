@@ -3578,20 +3578,32 @@ function renderA5RouChanges(data) {
       </span>
     </div>`;
 
+  const byAsset = data.total_by_asset || [];
   const totalsBlock = `
     <div class="category-block">
       <div class="category-head">
         <span class="category-key">합계</span>
-        <span class="category-name">항목별 KRW 합계</span>
+        <span class="category-name">자산종류별 KRW 합계</span>
       </div>
       <div class="table-responsive">
         <table class="table rows-table table-hover mb-0">
           <thead><tr>
+            <th>자산 종류</th>
+            <th class="num" style="white-space:nowrap">회사 수</th>
             ${itemLabels.map(([_, lbl]) => `<th class="num">${escHtml(lbl)}</th>`).join('')}
           </tr></thead>
-          <tbody><tr>
-            ${itemLabels.map(([k, _]) => `<td class="num ${k==='ending'?'num-krw':''}">${fmtNum(data['krw_'+k] || 0, 0)}</td>`).join('')}
-          </tr></tbody>
+          <tbody>
+            ${byAsset.map(a => `<tr>
+              <td><span class="badge bg-secondary">${escHtml(a.asset_label)}</span></td>
+              <td class="num text-muted">${a.companies || 0}</td>
+              ${itemLabels.map(([k, _]) => `<td class="num ${k==='ending'?'num-krw':''}">${fmtNum(a['krw_'+k] || 0, 0)}</td>`).join('')}
+            </tr>`).join('')}
+            <tr class="table-light fw-bold">
+              <td>합계</td>
+              <td class="num"></td>
+              ${itemLabels.map(([k, _]) => `<td class="num ${k==='ending'?'num-krw':''}">${fmtNum(data['krw_'+k] || 0, 0)}</td>`).join('')}
+            </tr>
+          </tbody>
         </table>
       </div>
     </div>`;

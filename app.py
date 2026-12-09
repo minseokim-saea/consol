@@ -5697,11 +5697,21 @@ def admin_note_aggregate_a5_rou_changes():
             rows_out.append(row)
 
     rows_out.sort(key=lambda r: (r['company'] or '', r['asset_key'] or ''))
+    # 자산종류별 KRW 합계 (부동산·차량운반구·건설장비·기타 순, 값 있는 종류만)
+    total_by_asset = []
+    for asset_key in _A5_ASSET_KEYS_LIST:
+        sub = [r for r in rows_out if r['asset_key'] == asset_key]
+        if sub:
+            total_by_asset.append(dict(
+                {'asset_key': asset_key, 'asset_label': _A5_ASSET_LABELS.get(asset_key, asset_key),
+                 'companies': len(sub)},
+                **{f'krw_{k}': sum(r[f'krw_{k}'] for r in sub) for k in item_keys}))
     errors = [r for r in per_company if r.get('error') or not r.get('sheet_found')]
     agg_data = {
         'year': year, 'scanned': len(per_company),
         'with_data_count': with_data_count,
         'rows': rows_out,
+        'total_by_asset': total_by_asset,
         'krw_beginning':    totals_krw['beginning'],
         'krw_acquisition':  totals_krw['acquisition'],
         'krw_disposal':     totals_krw['disposal'],
