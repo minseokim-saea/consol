@@ -6256,6 +6256,22 @@ def build_a5_lease_pl_excel(agg_data, output_path):
     tc.font = _XL_TOTAL_FONT; tc.number_format = _XL_NUM_FMT
     r += 2
 
+    exc = agg_data.get('excluded') or []
+    if agg_data.get('ifrs_scope'):
+        ws.cell(r, 1, '합산 대상').font = _XL_DATA
+        ws.cell(r, 2, agg_data['ifrs_scope']).font = _XL_DATA
+        r += 1
+    if exc:
+        ws.cell(r, 1, 'IFRS 미적용 — 합산 제외').font = Font(bold=True, color='b54200', size=11)
+        r += 1
+        for x in exc:
+            ws.cell(r, 1, x.get('company') or '').font = _XL_DATA
+            cell = ws.cell(r, 2, x.get('krw_total') or 0)
+            cell.font = _XL_DATA; cell.number_format = _XL_NUM_FMT
+            r += 1
+    if agg_data.get('ifrs_scope') or exc:
+        r += 1
+
     errs = agg_data.get('errors') or []
     if errs:
         ws.cell(r, 1, 'A5 시트 누락/오류 회사').font = Font(
@@ -8461,7 +8477,9 @@ def build_all_in_one_excel(year, all_aggs, output_path):
             [('결산기간', agg.get('year'), 'text'),
              ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
              ('입력 회사 수', agg.get('with_data_count') or 0, 'int'),
-             ('합계 KRW', agg.get('grand_total_krw') or 0, 'num')],
+             ('합계 KRW', agg.get('grand_total_krw') or 0, 'num'),
+             ('합산 대상', agg.get('ifrs_scope') or '', 'text'),
+             ('IFRS 미적용 제외', ', '.join(x['company'] for x in agg.get('excluded') or []) or '없음', 'text')],
             col_defs, agg.get('rows') or [])
         sections_meta.append((sheet, '리스 손익', 'KRW',
                               agg.get('grand_total_krw') or 0))

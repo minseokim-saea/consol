@@ -5854,7 +5854,9 @@ def admin_note_aggregate_a5_rou_changes():
 @app.route('/admin/note-aggregate/a5-lease-pl')
 @require_permission('note.aggregate')
 def admin_note_aggregate_a5_lease_pl():
-    """A5 2. 리스계약 관련 손익 합산 JSON."""
+    """A5 2. 리스계약 관련 손익 합산 JSON.
+    리스(K-IFRS 1116)는 IFRS 적용회사만 — 합산 대상은 L3-1 과 같은 IFRS 적용회사(태림 연결그룹 + 쌍용건설·인디에프).
+    그 밖의 회사(Tegra 등 K-GAAP)는 패키지에 값을 넣었어도 합산하지 않고 excluded 로 보여준다."""
     year = (request.args.get('year') or '').strip()
     if not _valid_year(year):
         return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
@@ -5884,7 +5886,21 @@ def admin_note_aggregate_a5_lease_pl():
     valid = [f for f in files if f.get('path') and f.get('company')]
     workers = min(8, max(1, len(valid))) if valid else 1
     with ThreadPoolExecutor(max_workers=workers) as exr:
-        per_company = [r for r in exr.map(_process, valid) if r is not None]
+        scanned_all = [r for r in exr.map(_process, valid) if r is not None]
+    ifrs_names = {f.get('company') for f in _l31_files(year)}
+    per_company = [r for r in scanned_all if r['company'] in ifrs_names]
+    # IFRS 미적용 회사가 넣은 값 — 합산 제외 (화면·엑셀에 표시만)
+    excluded = []
+    for co in scanned_all:
+        if co['company'] in ifrs_names or co.get('error') or not co.get('sheet_found'):
+            continue
+        its = co.get('items') or {}
+        if any(v not in (None, 0) for v in its.values()):
+            sp = co.get('spot') or 0
+            excluded.append({'company': co['company'], 'currency': co['currency'],
+                             'local_total': sum(v or 0 for v in its.values()),
+                             'krw_total': sum((v or 0) * sp for v in its.values())})
+    excluded.sort(key=lambda r: r['company'] or '')
 
     item_keys = ['depreciation', 'interest', 'short_term', 'low_value',
                  'variable', 'disposal_gain']
@@ -5926,12 +5942,15 @@ def admin_note_aggregate_a5_lease_pl():
     rows_out.sort(key=lambda r: r['company'] or '')
     errors = [r for r in per_company if r.get('error') or not r.get('sheet_found')]
     agg_data = {
-        'year': year, 'scanned': len(per_company),
+        'year': year, 'scanned': len(scanned_all),
         'with_data_count': with_data_count,
         'rows': rows_out,
         'totals_by_item_krw': totals_krw,
         'grand_total_krw': grand_total_krw,
         'total_by_currency': by_cur,
+        'ifrs_scope': 'IFRS 적용회사 (태림 연결그룹 + 쌍용건설·인디에프)',
+        'ifrs_count': len(per_company),
+        'excluded': excluded,
         'errors': [{'company': r['company'],
                     'reason': r.get('error') or 'A5 시트 없음'} for r in errors],
     }

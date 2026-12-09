@@ -652,7 +652,7 @@
               <i class="bi bi-graph-down-arrow agg-icon"></i>
               <div class="flex-grow-1">
                 <div class="agg-title">리스계약 관련 손익</div>
-                <div class="agg-desc">감가상각비·이자비용·단기리스·소액자산·변동리스·처분이익 항목별 합산.</div>
+                <div class="agg-desc">감가상각비·이자비용·단기리스·소액자산·변동리스·처분이익 항목별 합산. IFRS 적용회사만 (태림 그룹·쌍용건설·인디에프).</div>
               </div>
             </button>
           </div>
@@ -3780,6 +3780,14 @@ function renderA5LeasePL(data) {
        </div>`
     : '';
 
+  const exc = data.excluded || [];
+  const excBlock = `
+    <div class="alert alert-light border small py-2 mb-3">
+      <i class="bi bi-funnel me-1"></i>합산 대상: <strong>${escHtml(data.ifrs_scope || 'IFRS 적용회사')}</strong>
+      ${exc.length ? `<div class="mt-1 text-danger">IFRS 미적용이라 합산에서 뺀 회사 (패키지 입력값):
+         ${exc.map(x => `${escHtml(x.company)} ${fmtNum(x.krw_total, 0)}원`).join(' · ')}</div>` : ''}
+    </div>`;
+
   const dlBtn = data.download_url
     ? `<a class="btn btn-sm btn-success ms-2" href="${escHtml(data.download_url)}">
          <i class="bi bi-file-earmark-excel me-1"></i>엑셀 다운로드</a>`
@@ -3816,7 +3824,7 @@ function renderA5LeasePL(data) {
     </div>`;
 
   if (!rows.length) {
-    area.innerHTML = summary + errBlock + `
+    area.innerHTML = summary + excBlock + errBlock + `
       <div class="card"><div class="empty-state">
         <i class="bi bi-inbox"></i>
         <h5 class="mt-2 mb-1">입력된 데이터가 없습니다</h5>
@@ -3856,7 +3864,7 @@ function renderA5LeasePL(data) {
       </div>
     </div>`;
 
-  area.innerHTML = summary + errBlock + totalsBlock + detailBlock;
+  area.innerHTML = summary + excBlock + errBlock + totalsBlock + detailBlock;
 }
 
 // ── A4 헬퍼: 공사종류 라벨 ───────────────────────────────────
