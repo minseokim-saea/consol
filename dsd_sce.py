@@ -109,7 +109,8 @@ def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
     """주석 표의 지정한 열(예: 당기말)을 빈칸으로 — 회사가 DART 편집기에서 직접 쓰는 칸.
     conf: dsd_mapping.json 의 blank = [{id, name, anchor(표 앞 문단 일부), col(열 머리글) 또는 cols: [...],
           caption(선택, 예: '(당기)' — 그 글자가 표 머리에 있는 표만)}].
-          cols 에 '*' 를 쓰면 첫 열(행 이름)을 뺀 모든 열. optional=true 면 틀에 그 표가 없을 때 넘어간다."""
+          cols 에 '*' 를 쓰면 첫 열(행 이름)을 뺀 모든 열. optional=true 면 틀에 그 표가 없을 때 넘어간다.
+          drop=true 면 DSD 생성 때 그 열이 모두 비어 있으면 열을 지운다 (drop_empty_cols)."""
     out = []
     for b in conf or []:
         key = norm(b.get('anchor', '')).replace(' ', '')
@@ -117,7 +118,9 @@ def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
         cap = norm(b.get('caption', '')).replace(' ', '')
         name = ', '.join(want)
         base = {'table_id': b.get('id', ''), 'table_name': b.get('name', ''), 'raw': None,
-                'review': False, 'sheet': '', 'new': '', 'message': '', 'expr': name + ' — 빈칸'}
+                'review': False, 'sheet': '', 'new': '',
+                'message': '열이 모두 비면 DSD 생성 때 열을 지웁니다' if b.get('drop') else '',
+                'expr': name + (' — 빈칸 · 빈 열 삭제' if b.get('drop') else ' — 빈칸')}
         t = next((x for x in doc.tables if key and key in norm(x.anchor).replace(' ', '')
                   and len(x.rows) > 1 and (not cap or cap in norm(x.caption).replace(' ', ''))
                   and ('*' in want or any(w in x.col_headers().values() for w in want))), None)
@@ -136,6 +139,64 @@ def plan_blank_cols(doc: DSDDocument, conf: list) -> list[dict]:
                     out.append(dict(base, row=lab, col=heads.get(cell.col, ''), old=cell.text, dsd_table=t.index,
                                     status='ok' if not cell.text.strip() else 'changed', _cell=cell, _text=True))
     return out
+
+
+def _drop_target(doc: DSDDocument, conf: list):
+    """blank 규칙 중 drop=true 인 열에서, 본문 칸이 모두 비어 있고 병합 칸이 걸치지 않은 (규칙, 표, 열) 하나."""
+    for b in conf or []:
+        if not b.get('drop'):
+            continue
+        key = norm(b.get('anchor', '')).replace(' ', '')
+        want = list(b.get('cols') or [b.get('col', '')])
+        cap = norm(b.get('caption', '')).replace(' ', '')
+        for t in doc.tables:
+            if not (key and key in norm(t.anchor).replace(' ', '') and len(t.rows) > 1
+                    and (not cap or cap in norm(t.caption).replace(' ', ''))):
+                continue
+            for c, h in t.col_headers().items():
+                if c == 0 or h not in want:
+                    continue
+                cover = [x for r in t.rows for x in r if x.col <= c < x.col + x.colspan]
+                if any(x.colspan > 1 for x in cover):
+                    continue                                  # 병합 머리글이 걸친 열은 그대로 둔다
+                if all(not x.text.strip() for x in cover if not x.header):
+                    return b, t, c, h
+    return None
+
+
+def drop_empty_cols(doc: DSDDocument, conf: list):
+    """blank 규칙 drop=true 열 중 값이 하나도 없는 열을 표에서 지운다 (예: 23.1.1 당기 '사업결합으로 인한 증가').
+    칸(TH/TD)과 COLGROUP 의 COL 을 지우고, 표·COLGROUP 너비를 그 COL 너비만큼 줄인다.
+    반환: (편집을 반영해 다시 읽은 문서, [{table_id, table_name, dsd_table, col}])"""
+    out = []
+    for _guard in range(50):
+        hit = _drop_target(doc, conf)
+        if hit is None:
+            break
+        b, t, c, h = hit
+        txt = doc.text
+        for r in t.rows:
+            for x in r:
+                if x.col == c:
+                    a = txt.rfind('<', 0, x.inner_start)
+                    e = txt.find(f'</{x.tag}>', x.inner_end)
+                    doc.delete_span(a, e + len(x.tag) + 3)
+        cg = re.search(r'<COLGROUP\b[^>]*>(.*?)</COLGROUP>', txt[t.start:t.end], re.S)
+        if cg:
+            cols = list(re.finditer(r'<COL\b[^>]*>(?:\s*</COL>)?', cg.group(1)))
+            if len(cols) == t.ncols:
+                m = cols[c]
+                w = re.search(r'WIDTH="(\d+)"', m.group(0))
+                base = t.start + cg.start(1)
+                doc.delete_span(base + m.start(), base + m.end())
+                if w:
+                    for tag in (r'<TABLE\b[^>]*?\bWIDTH="(\d+)"', r'<COLGROUP\b[^>]*?\bWIDTH="(\d+)"'):
+                        mw = re.compile(tag).search(txt, t.start, t.end)
+                        if mw:
+                            doc.replace_span(mw.start(1), mw.end(1), str(max(int(mw.group(1)) - int(w.group(1)), 1)))
+        out.append({'table_id': b.get('id', ''), 'table_name': b.get('name', ''), 'dsd_table': t.index, 'col': h})
+        doc = DSDDocument.derived(doc)
+    return doc, out
 
 
 def plan_carry_opening(doc: DSDDocument, conf: list) -> list[dict]:

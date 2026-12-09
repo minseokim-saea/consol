@@ -10714,6 +10714,12 @@ def dsd_report_build():
             post = _dsd_blank_plan(doc, fs_rows, roll)
             results = results[:n_main] + post
             applied += dsd_builder.apply(doc, post, {i - n_main for i in selected if i >= n_main})
+        # 빈 열 삭제 — blank 규칙 drop=true 열이 모두 비었으면 표에서 지운다 (예: 23.1.1 당기 사업결합으로 인한 증가)
+        dropped = []
+        blank_conf = dsd_builder.load_mapping().get('blank') or []
+        if any(b.get('drop') for b in blank_conf):
+            import dsd_sce
+            doc, dropped = dsd_sce.drop_empty_cols(DSDDocument.derived(doc), blank_conf)
         stamp = _time.strftime('%Y%m%d_%H%M%S')
         dsd_name = f'감사보고서_{period}_{stamp}.dsd'
         log_name = f'감사보고서_{period}_{stamp}_변경내역.xlsx'
@@ -10728,6 +10734,9 @@ def dsd_report_build():
                        it['table_id'], it['table_name'], it['row'], it['col'], it['old'],
                        it['new'], it['raw'], it['status'], 'Y' if it.get('review') else '',
                        it.get('sheet', ''), it.get('expr', ''), it['message']])
+        for x in dropped:
+            ws.append(['Y', x['table_id'], x['table_name'], '(열 전체)', x['col'], '', '', None, 'changed',
+                       '', '', '빈 열 삭제', f"DSD 표 {x['dsd_table']} — 값이 없는 열을 지움"])
         for col, w in zip('ABCDEFGHIJKLM', (6, 10, 24, 34, 22, 16, 16, 18, 9, 9, 26, 40, 30)):
             ws.column_dimensions[col].width = w
         if roll is not None:
@@ -10758,6 +10767,7 @@ def dsd_report_build():
     return jsonify({
         'ok': True,
         'applied': applied,
+        'dropped_cols': [f"{x['table_id']} {x['col']}" for x in dropped],
         'download_url': url_for('dsd_report_download', filename=dsd_name),
         'log_url': url_for('dsd_report_download', filename=log_name),
         'filename': dsd_name,
