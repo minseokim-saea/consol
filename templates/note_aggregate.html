@@ -188,6 +188,12 @@
             L5 비현금거래<span class="badge">2</span>
           </button>
         </li>
+        <li class="nav-item">
+          <button class="nav-link" data-sheet="L6" type="button"
+                  onclick="selectSheet('L6')">
+            L6 충당부채<span class="badge">1</span>
+          </button>
+        </li>
         <li class="nav-section">자산 · 손익</li>
         <li class="nav-item">
           <button class="nav-link" data-sheet="A2" type="button"
@@ -530,6 +536,21 @@
               <div class="flex-grow-1">
                 <div class="agg-title">미지급금 증감</div>
                 <div class="agg-desc">회사별 패키지 WCF 시트에서 유형자산 계정 행의 자산부채 변동 중 '미지급금의 증감'(CF2100102) 금액 합계 (평균환율 환산).</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- L6 탭 -->
+        <div class="sheet-pane" id="tabL6" style="display:none;">
+          <div class="agg-list-group">
+            <button type="button" class="agg-item" id="aggL6PV"
+                    onclick="selectAgg('l6-provisions')">
+              <span class="agg-key">1</span>
+              <i class="bi bi-shield-exclamation agg-icon"></i>
+              <div class="flex-grow-1">
+                <div class="agg-title">충당부채 변동내역</div>
+                <div class="agg-desc">연결정산표 포함 회사 패키지 WCF 시트의 충당부채 행(하자보수·공사손실·금융보증·기타)을 합산. 전기말·당기말 = 전기·당기 금액, 손익인식 = Adjustment(expense) − Adjustment(revenue), 사용액 = 자산부채 변동, 기타 = 역산.</div>
               </div>
             </button>
           </div>
@@ -880,6 +901,7 @@ const AGG_ITEM_ID = {
   'l4-other-commitments':    'aggL4OC',
   'l5-noncash':              'aggL5NC',
   'l5-ppe-payables':         'aggL5PP',
+  'l6-provisions':           'aggL6PV',
   'a2-securities':           'aggA2SEC',
   'a2-securities-roll':      'aggA2ROLL',
   'a3-investment-pl':        'aggA3IP',
@@ -981,6 +1003,7 @@ async function runAgg() {
     else if (selected === 'l4-other-commitments') renderL4OtherCommitments(data);
     else if (selected === 'l5-noncash') renderL5Noncash(data);
     else if (selected === 'l5-ppe-payables') renderL5PpePayables(data);
+    else if (selected === 'l6-provisions') renderL6Provisions(data);
     else if (selected === 'a2-securities') renderA2Securities(data);
     else if (selected === 'a2-securities-roll') renderA2SecuritiesRoll(data);
     else if (selected === 'a3-investment-pl') renderA3InvestmentPL(data);
@@ -3462,6 +3485,196 @@ function renderL5Noncash(data) {
     </div>`;
 
   area.innerHTML = summary + unbBlock + errBlock + accBlock + detailBlock;
+}
+
+// ── L6 1. 충당부채 변동내역 (WCF 충당부채 행) ──────────────────
+function renderL6Provisions(data) {
+  const area = document.getElementById('resultArea');
+  const rows = data.rows || [];
+  const cats = data.cat_totals || [];
+  const total = data.total || {};
+  const KEYS = ['beginning', 'recognized', 'used', 'others', 'ending'];
+  const LBLS = ['전기말', '손익인식', '사용액', '기타', '당기말'];
+  const k1000 = v => {                       // 천원 · 음수 괄호 (DART 24.2 모양)
+    const n = Math.round((v || 0) / 1000);
+    if (!n) return '-';
+    const t = Math.abs(n).toLocaleString('en-US');
+    return n < 0 ? `(${t})` : t;
+  };
+
+  const errBlock = (data.errors && data.errors.length)
+    ? `<div class="errors-block">
+         <strong><i class="bi bi-exclamation-triangle me-1"></i>경고</strong>
+         <span class="small text-muted ms-2">WCF 시트 없음 · 양식 다름 ${data.errors.length}건</span>
+         <ul class="mb-0 mt-1 small">
+           ${data.errors.map(e => `<li>${escHtml(e.company)} — ${escHtml(e.reason)}</li>`).join('')}
+         </ul>
+       </div>`
+    : '';
+  const dlBtn = data.download_url
+    ? `<a class="btn btn-sm btn-success ms-2" href="${escHtml(data.download_url)}">
+         <i class="bi bi-file-earmark-excel me-1"></i>엑셀 다운로드</a>`
+    : '';
+  const summary = `
+    <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
+      <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
+      <span><i class="bi bi-pencil-square me-1"></i>충당부채 있는 회사 <strong>${data.with_data_count || 0}</strong>개사</span>
+      <span><i class="bi bi-coin me-1"></i>당기말 KRW <strong class="text-warning">${fmtNum(total.ending, 0)}</strong></span>
+      <span class="ms-auto d-flex align-items-center gap-2">
+        <span class="text-muted small">결산기간: ${escHtml(data.year)} · 전기말 Spot / 변동 Avg / 당기말 Spot</span>
+        ${dlBtn}
+      </span>
+    </div>`;
+
+  if (!rows.length) {
+    area.innerHTML = summary + errBlock + `
+      <div class="card"><div class="empty-state">
+        <i class="bi bi-inbox"></i>
+        <h5 class="mt-2 mb-1">해당 항목이 없습니다</h5>
+        <p class="mb-0">WCF 시트 충당부채 행(21007xx · 22006xx)에 금액이 있는 회사가 없습니다.</p>
+      </div></div>`;
+    return;
+  }
+
+  const after = data.after_total || total;
+  const av = (c, k) => c['after_krw_' + k] ?? c['krw_' + k];
+  const sumBlock = `
+    <div class="category-block">
+      <div class="category-head">
+        <span class="category-key">1</span>
+        <span class="category-name">충당부채 변동내역 — 구분별 합계 (단위: 천원${data.has_manual ? ', 수기조정 반영 후' : ''})</span>
+        <span class="text-muted small ms-2">기타 = 당기말 − (전기말 + 손익인식 + 사용액)</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr>
+            <th>구분</th>${LBLS.map(l => `<th class="num">${l}</th>`).join('')}
+          </tr></thead>
+          <tbody>
+            ${cats.map(c => `<tr>
+              <td>${escHtml(c.label)} <span class="text-muted small">${c.company_count ? c.company_count + '개사' : ''}</span></td>
+              ${KEYS.map(k => `<td class="num">${k1000(av(c, k))}</td>`).join('')}
+            </tr>`).join('')}
+            <tr class="table-light fw-bold">
+              <td>합 계</td>
+              ${KEYS.map(k => `<td class="num num-krw">${k1000(after[k])}</td>`).join('')}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+
+  // 수기조정 — 손익인식·사용액·기타 사이 재분류 (구분별 합 0 이어야 저장)
+  const AK = data.manual_keys || ['recognized', 'used', 'others'];
+  const ALBL = {recognized: '손익인식', used: '사용액', others: '기타'};
+  const adjInp = (c, k) => {
+    const m = c.manual || {};
+    return `<input type="text" class="form-control form-control-sm text-end mt-1 l6prov-adj-inp"
+             data-cat="${escHtml(c.cat)}" data-key="${k}" style="min-width:120px" placeholder="수기 (원)"
+             oninput="l6ProvAdjCheck()" value="${m[k] === undefined || m[k] === null ? '' : escHtml(String(m[k]))}">`;
+  };
+  const adjBlock = `
+    <div class="category-block mt-3">
+      <div class="category-head">
+        <span class="category-key">조정</span>
+        <span class="category-name">수기조정 (단위: 원)</span>
+        <span class="text-muted small ms-2">손익인식·사용액·기타 사이로 옮기는 금액 — 구분마다 합이 0 이어야 저장됩니다 (전기말·당기말은 그대로).</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table mb-0">
+          <thead><tr>
+            <th>구분</th>${AK.map(k => `<th class="num">${ALBL[k]}</th>`).join('')}<th class="num">조정 합계</th>
+          </tr></thead>
+          <tbody>
+            ${cats.map(c => `<tr>
+              <td>${escHtml(c.label)}</td>
+              ${AK.map(k => `<td class="num"><div class="text-muted small">패키지 ${fmtNum(c['krw_' + k] || 0, 0)}</div>${adjInp(c, k)}</td>`).join('')}
+              <td class="num align-bottom"><span class="l6prov-adj-sum" data-cat="${escHtml(c.cat)}"></span></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="px-3 py-2 small border-top d-flex flex-wrap align-items-center gap-3">
+        <span id="l6ProvAdjLive"></span>
+        <button class="btn btn-sm btn-primary ms-auto" type="button" onclick="saveL6ProvManualAdj()">
+          <i class="bi bi-save me-1"></i>수기조정 저장</button>
+      </div>
+    </div>`;
+
+  const rowBlock = `
+    <div class="category-block mt-3">
+      <div class="category-head">
+        <span class="category-key">명세</span>
+        <span class="category-name">회사별 (KRW)</span>
+        <span class="text-muted small ms-2">${rows.length}행</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table table-hover mb-0">
+          <thead><tr>
+            <th>회사</th><th>구분</th><th>통화</th>
+            ${LBLS.map(l => `<th class="num">${l}</th>`).join('')}
+          </tr></thead>
+          <tbody>
+            ${rows.map(r => `<tr>
+              <td>${escHtml(r.company_name)}</td>
+              <td>${escHtml(r.category)}</td>
+              <td><span class="badge-cur">${escHtml(r.currency)}</span></td>
+              ${KEYS.map(k => `<td class="num${k === 'ending' ? ' num-krw' : ''}">${fmtNum(r['krw_' + k], 0)}</td>`).join('')}
+            </tr>`).join('')}
+            <tr class="table-light fw-bold">
+              <td colspan="3">합계</td>
+              ${KEYS.map(k => `<td class="num num-krw">${fmtNum(total[k], 0)}</td>`).join('')}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+
+  area.innerHTML = summary + errBlock + sumBlock + adjBlock + rowBlock;
+  l6ProvAdjCheck();
+}
+
+function l6ProvAdjCheck() {
+  const sums = {};
+  let bad = false;
+  document.querySelectorAll('.l6prov-adj-inp').forEach(el => {
+    const n = a5RouParse(el.value);
+    if (isNaN(n)) { bad = true; return; }
+    sums[el.dataset.cat] = (sums[el.dataset.cat] || 0) + n;
+  });
+  let off = 0;
+  document.querySelectorAll('.l6prov-adj-sum').forEach(el => {
+    const v = sums[el.dataset.cat] || 0;
+    const ok = Math.abs(v) < 1;
+    if (!ok) off++;
+    el.className = 'l6prov-adj-sum ' + (ok ? 'text-success' : 'text-danger fw-bold');
+    el.textContent = fmtNum(v, 0) || '0';
+  });
+  const live = document.getElementById('l6ProvAdjLive');
+  if (!live) return;
+  live.innerHTML = bad ? '<span class="text-danger">숫자가 아닌 값이 있습니다.</span>'
+    : off ? `<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>조정 합계가 0 이 아닌 구분이 ${off}개 있습니다 — 저장되지 않습니다.</span>`
+    : '<span class="text-success"><i class="bi bi-check-circle me-1"></i>모든 구분의 조정 합계가 0 입니다.</span>';
+}
+
+async function saveL6ProvManualAdj() {
+  const year = document.getElementById('yearSelect').value;
+  const values = {};
+  document.querySelectorAll('.l6prov-adj-inp').forEach(el => {
+    const v = (el.value || '').trim();
+    if (v === '') return;
+    (values[el.dataset.cat] = values[el.dataset.cat] || {})[el.dataset.key] = v;
+  });
+  try {
+    const res = await fetch('/admin/note-aggregate/l6-provisions/manual-adj', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({year: year, values: values}),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
+    selectAgg('l6-provisions');
+    runAgg();
+  } catch (e) { alert('저장 실패: ' + e); }
 }
 
 // ── L5 1-2 미지급금 증감 (WCF 유형자산 행 · 자산부채 변동 CF2100102) ──

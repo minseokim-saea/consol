@@ -1144,6 +1144,73 @@ def extract_l5_ppe_payables(file_path, sheet_name='WCF', max_row_scan=600):
             'items': {'rows': out, 'total': sum(x['amount'] for x in out)}}
 
 
+# ─── L6 충당부채 변동내역 (WCF 충당부채 행) ─────────────────────────────
+# 유동 21007xx / 비유동 22006xx — 끝 두 자리 01 공사손실 · 02 하자보수 · 03 금융보증 · 그 밖 기타
+L6_PROV_CATS = [('warranty', '하자보수충당부채'), ('construction_loss', '공사손실충당부채'),
+                ('guarantee', '금융보증충당부채'), ('other', '기타충당부채')]
+L6_PROV_PREFIXES = ('21007', '22006')
+L6_PROV_VAR_KEYS = ['recognized', 'used']                       # avg 환율 (기타는 역산)
+L6_PROV_KEYS = ['beginning', 'recognized', 'used', 'others', 'ending']
+L6_PROV_LABELS = ['전기말', '손익인식', '사용액', '기타', '당기말']
+
+
+def _l6_prov_cat(code):
+    """WCF 계정코드 → 충당부채 구분 (충당부채 계정이 아니면 None)."""
+    if not code.isdigit() or not code.startswith(L6_PROV_PREFIXES):
+        return None
+    return {'01': 'construction_loss', '02': 'warranty', '03': 'guarantee'}.get(code[5:7], 'other')
+
+
+def extract_l6_provisions(file_path, sheet_name='WCF', max_row_scan=600):
+    """WCF 시트 충당부채 행(A열 21007xx 유동 · 22006xx 비유동)을 구분별로 합친다 (로컬 통화, 부채 +).
+
+      전기말   = C열 (전기)
+      손익인식 = L열 Adjustment(expense) − O열 Adjustment(revenue)
+      사용액   = R열 자산부채 변동
+      당기말   = D열 (당기)
+      기타     = 당기말 − (전기말 + 손익인식 + 사용액)   ← 역산
+    한 계정이 여러 행(조정 내역별)에 걸쳐 있으면 모두 더한다.
+    cats = {구분: {beginning, recognized, used, others, ending, accounts: [코드…]}}
+    """
+    rows_data, err = _load_sheet_rows(file_path, sheet_name, max_row_scan, max_col=18)
+    if err:
+        return {'sheet_found': False, 'items': {}, 'cats': {}, 'error': err}
+    if rows_data is None:
+        return {'sheet_found': False, 'items': {}, 'cats': {}, 'error': None}
+
+    def num(v):
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+    acc = {}
+    for r in sorted(rows_data):
+        v = rows_data[r]
+        code = v.get(1)
+        if isinstance(code, float) and code.is_integer():
+            code = int(code)
+        code = '' if code is None or isinstance(code, bool) else str(code).strip()
+        cat = _l6_prov_cat(code)
+        if not cat:
+            continue
+        a = acc.setdefault(cat, {'beginning': 0.0, 'recognized': 0.0, 'used': 0.0,
+                                 'ending': 0.0, 'accounts': []})
+        if code not in a['accounts']:
+            a['accounts'].append(code)
+        a['beginning'] += num(v.get(3))
+        a['ending'] += num(v.get(4))
+        a['recognized'] += num(v.get(12)) - num(v.get(15))
+        a['used'] += num(v.get(18))
+    cats, total = {}, dict.fromkeys(L6_PROV_KEYS, 0.0)
+    for cat, _lbl in L6_PROV_CATS:
+        a = acc.get(cat)
+        if not a:
+            continue
+        a['others'] = a['ending'] - (a['beginning'] + a['recognized'] + a['used'])
+        cats[cat] = a
+        for k in L6_PROV_KEYS:
+            total[k] += a[k]
+    return {'sheet_found': True, 'items': total, 'cats': cats, 'error': None}
+
+
 A3_IP_ROLL_KEYS = ['acquisition', 'disposal', 'fair_value', 'transfer', 'depreciation',
                    'impairment', 'business_combination', 'others']
 A3_IP_ROLL_LABELS = ['취득', '처분', '공정가치 변동', '대체(비현금)', '상각', '손상', '사업결합', '기타(차이)']
@@ -7290,6 +7357,57 @@ def build_l5_noncash_excel(agg_data, output_path):
     return str(output_path)
 
 
+L6_PROV_SUM_COLS = ([('구분', 22, 'label', 'text'), ('회사 수', 8, 'company_count', 'numn')]
+                    + [(f'{lbl}', 18, f'krw_{k}', 'num') for k, lbl in zip(L6_PROV_KEYS, L6_PROV_LABELS)])
+L6_PROV_ROW_COLS = ([('회사', 28, 'company_name', 'text'), ('구분', 18, 'category', 'text'),
+                     ('통화', 8, 'currency', 'text')]
+                    + [(f'{lbl}(로컬)', 16, f'local_{k}', 'num') for k, lbl in zip(L6_PROV_KEYS, L6_PROV_LABELS)]
+                    + [('전기말 Spot', 12, 'prior_spot', 'rate'), ('당기 Avg', 11, 'avg_rate', 'rate'),
+                       ('당기말 Spot', 12, 'spot', 'rate')]
+                    + [(f'{lbl}(KRW)', 18, f'krw_{k}', 'num') for k, lbl in zip(L6_PROV_KEYS, L6_PROV_LABELS)])
+
+
+def _l6_provision_sheets(wb, agg, sum_sheet, row_sheet):
+    """L6 1. 충당부채 변동내역 — 구분별 합계 시트(DART 24.2 모양, 수기조정 반영 후) + 회사별 명세 시트(패키지 값)."""
+    total = agg.get('total') or {}
+    after = agg.get('after_total') or total
+    tot_row = {f'krw_{k}': total.get(k) or 0 for k in L6_PROV_KEYS}
+    after_row = {f'krw_{k}': after.get(k) or 0 for k in L6_PROV_KEYS}
+    sum_rows = [dict(c, **{f'krw_{k}': c.get(f'after_krw_{k}', c.get(f'krw_{k}')) for k in L6_PROV_KEYS})
+                for c in agg.get('cat_totals') or []]
+    info = [('결산기간', agg.get('year'), 'text'),
+            ('스캔 회사 수', agg.get('scanned') or 0, 'int'),
+            ('충당부채 있는 회사 수', agg.get('with_data_count') or 0, 'int'),
+            ('출처', '연결정산표 포함 회사 패키지 WCF 시트 — 유동 21007xx · 비유동 22006xx 충당부채 행', 'text'),
+            ('계산', '전기말=C열 · 손익인식=L열 Adjustment(expense)−O열 Adjustment(revenue) · '
+                     '사용액=R열 자산부채 변동 · 당기말=D열 · 기타=당기말−(전기말+손익인식+사용액)', 'text'),
+            ('환율', '전기말=전기말 Spot · 손익인식/사용액=당기 Avg · 당기말=당기말 Spot (환율차이는 기타에 포함)', 'text')]
+    lbl = dict(zip(L6_PROV_KEYS, L6_PROV_LABELS))
+    for c in agg.get('cat_totals') or []:
+        m = c.get('manual') or {}
+        if m:
+            info.append((f"수기조정: {c.get('label')}",
+                         ' / '.join(f'{lbl.get(k, k)} {v:+,.0f}' for k, v in m.items()), 'text'))
+    for e in agg.get('errors') or []:
+        info.append((f"누락: {e.get('company')}", e.get('reason') or '', 'text'))
+    title = 'L6 1. 충당부채 변동내역 — 구분별 합계 (KRW' + (', 수기조정 반영 후)' if agg.get('has_manual') else ')')
+    _aio_write_section(wb, sum_sheet, title, info,
+                       L6_PROV_SUM_COLS, sum_rows,
+                       totals_row=dict(after_row, label='합 계'))
+    _aio_write_section(wb, row_sheet, 'L6 1. 충당부채 변동내역 — 회사별 명세',
+                       [('결산기간', agg.get('year'), 'text')],
+                       L6_PROV_ROW_COLS, agg.get('rows') or [], totals_row=tot_row)
+
+
+def build_l6_provisions_excel(agg_data, output_path):
+    """L6 1. 충당부채 변동내역 합산 엑셀."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    _l6_provision_sheets(wb, agg_data, '구분별 합계', '회사별')
+    wb.save(str(output_path))
+    return str(output_path)
+
+
 def build_all_in_one_excel(year, all_aggs, output_path):
     """모든 주석합산 결과를 단일 워크북에 시트별로 작성.
 
@@ -8247,6 +8365,13 @@ def build_all_in_one_excel(year, all_aggs, output_path):
         _l5_ppe_payable_sheet(wb, agg, 'L5_2_미지급금증감')
         sections_meta.append(('L5_2_미지급금증감', '미지급금 증감(유형자산)',
                               '합계 KRW', agg.get('krw_total') or 0))
+
+    # ─── L6 1. 충당부채 변동내역 (WCF 충당부채 행) ────────────
+    agg = all_aggs.get('l6_provisions') or {}
+    if agg:
+        _l6_provision_sheets(wb, agg, 'L6_1_충당부채변동', 'L6_1_충당부채변동_회사별')
+        sections_meta.append(('L6_1_충당부채변동', '충당부채 변동내역',
+                              '당기말 KRW', (agg.get('total') or {}).get('ending') or 0))
 
     # ─── A2 유가증권 명세 ────────────────────────────────────
     agg = all_aggs.get('a2_securities') or {}

@@ -50,6 +50,7 @@ from note_aggregate import (
     extract_l4_other_commitments, build_l4_other_commitments_excel,
     extract_l5_noncash, build_l5_noncash_excel,
     extract_l5_ppe_payables, build_l5_ppe_payables_excel,
+    extract_l6_provisions, build_l6_provisions_excel, L6_PROV_CATS, L6_PROV_VAR_KEYS, L6_PROV_KEYS,
     extract_a2_securities, build_a2_securities_excel,
     extract_a2_securities_roll, build_a2_securities_roll_excel, A2_ROLL_KEYS,
     extract_a3_ip_roll, build_a3_ip_roll_excel, A3_IP_ROLL_KEYS, A3_IP_ROLL_CATS, A3_IP_ROLL_CODES, A2_ROLL_CODE,
@@ -4793,6 +4794,143 @@ def admin_note_aggregate_l5_ppe_payables():
     return jsonify(agg_data)
 
 
+@app.route('/admin/note-aggregate/l6-provisions')
+@require_permission('note.aggregate')
+def admin_note_aggregate_l6_provisions():
+    """L6 1. 충당부채 변동내역 — 연결정산표에 포함되는 회사 패키지의 WCF 시트 충당부채 행
+    (유동 21007xx · 비유동 22006xx) 을 하자보수 · 공사손실 · 금융보증 · 기타로 나눠 합산.
+
+    전기말 = C열 / 손익인식 = L(expense) − O(revenue) / 사용액 = R(자산부채 변동) / 당기말 = D열.
+    환율: 전기말=전기말 spot / 손익인식·사용액=avg / 당기말=당기말 spot.
+    기타 = 당기말 − (전기말 + 손익인식 + 사용액) — 원화로 역산하므로 환율차이도 기타에 들어간다.
+    """
+    year = (request.args.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    cache = {}
+
+    def ext_for(cat):
+        def f(path):
+            r = cache.get(path)
+            if r is None:
+                r = cache[path] = extract_l6_provisions(path)
+            c = (r.get('cats') or {}).get(cat) or {}
+            return {'sheet_found': r.get('sheet_found'), 'error': r.get('error'),
+                    'items': {k: c.get(k) or 0.0 for k in ('beginning', 'ending', *L6_PROV_VAR_KEYS)}
+                             if c else {}}
+        return f
+
+    parts = [(cat, label, _l3_process_with_fx_effect(year, ext_for(cat), L6_PROV_VAR_KEYS,
+                                                     f'L6-1 {label}', consolidated_only=True))
+             for cat, label in L6_PROV_CATS]
+    order = {cat: i for i, (cat, _l) in enumerate(L6_PROV_CATS)}
+    rows, cat_totals = [], []
+    total = dict.fromkeys(L6_PROV_KEYS, 0.0)
+    for cat, label, a in parts:
+        tot = dict.fromkeys(L6_PROV_KEYS, 0.0)
+        companies = set()
+        for r in a.get('rows') or []:
+            r = dict(r)
+            r['krw_others'] = r.pop('krw_fx_effect', 0.0)       # 원화 역산 (환율차이 포함)
+            r['local_others'] = (r.get('local_ending') or 0) - sum(
+                r.get(f'local_{k}') or 0 for k in ('beginning', *L6_PROV_VAR_KEYS))
+            rows.append(dict(r, company_name=r['company'], category=label, cat=cat, _o=order[cat]))
+            companies.add(r['company'])
+            for k in L6_PROV_KEYS:
+                tot[k] += r.get(f'krw_{k}') or 0
+        for k in L6_PROV_KEYS:
+            total[k] += tot[k]
+        cat_totals.append(dict({f'krw_{k}': v for k, v in tot.items()},
+                               cat=cat, label=label, company_count=len(companies)))
+    rows.sort(key=lambda r: (r['company_name'] or '', r['_o']))
+    for r in rows:
+        r.pop('_o', None)
+    base = parts[0][2]
+    errors = base.get('errors') or []
+    for e in errors:
+        if e.get('reason') == 'L3 시트 없음':
+            e['reason'] = 'WCF 시트 없음'
+    # 수기조정 — 손익인식·사용액·기타 사이 재분류만 (구분별 합 0, 전기말·당기말은 그대로)
+    manual_all = _l6_prov_manual_adj(year)
+    after_total = dict.fromkeys(L6_PROV_KEYS, 0.0)
+    for c in cat_totals:
+        m = manual_all.get(c['cat']) or {}
+        c['manual'] = m
+        c['manual_sum'] = sum(m.values())
+        for k in L6_PROV_KEYS:
+            c[f'after_krw_{k}'] = c[f'krw_{k}'] + m.get(k, 0.0)
+            after_total[k] += c[f'after_krw_{k}']
+    agg = {
+        'year': year, 'scanned': base.get('scanned') or 0,
+        'with_data_count': len({r['company_name'] for r in rows}),
+        'rows': rows, 'cat_totals': cat_totals, 'total': total, 'after_total': after_total,
+        'has_manual': any(c['manual'] for c in cat_totals),
+        'manual_keys': list(L6_PROV_ADJ_KEYS),
+        'errors': errors, 'rate_policy': base.get('rate_policy'),
+    }
+    _attach_l4_excel(agg, year, build_l6_provisions_excel, 'L6_1_충당부채변동', 'L6-1')
+    return jsonify(agg)
+
+
+L6_PROV_ADJ_KEYS = ('recognized', 'used', 'others')   # 수기조정 칸 (전기말·당기말은 고정)
+L6_PROV_ADJ_TOL = 1.0                                  # 구분별 수기조정 합 허용 오차 (원)
+
+
+def _l6_prov_manual_adj(year):
+    """{구분: {손익인식·사용액·기타: 금액}} — 충당부채 변동내역 수기조정 (원)."""
+    out = {}
+    for cat, vals in ((_load_note_agg_manuals().get('l6_prov_adj') or {}).get(year) or {}).items():
+        out[cat] = {k: float(v) for k, v in (vals or {}).items()
+                    if k in L6_PROV_ADJ_KEYS and v is not None}
+    return out
+
+
+@app.route('/admin/note-aggregate/l6-provisions/manual-adj', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_l6_provisions_manual_adj():
+    """충당부채 변동내역 수기조정 — {year, values: {구분: {recognized, used, others}}}.
+    그 기간 값을 통째로 바꾼다 (빈값은 지움, 모두 비우면 삭제).
+    구분마다 수기조정 합이 0 이어야 저장한다 — 당기말 − 전기말 은 바뀌지 않고 항목 사이로만 옮긴다."""
+    body = request.get_json(silent=True) or {}
+    year = (body.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    cat_labels = dict(L6_PROV_CATS)
+    item_labels = dict(zip(L6_PROV_KEYS, ['전기말', '손익인식', '사용액', '기타', '당기말']))
+    vals = {}
+    for cat, items in (body.get('values') or {}).items():
+        if cat not in cat_labels:
+            return jsonify({'error': f'충당부채 구분이 올바르지 않습니다: {cat}'}), 400
+        for k, raw in (items or {}).items():
+            if raw in (None, ''):
+                continue
+            if k not in L6_PROV_ADJ_KEYS:
+                return jsonify({'error': f'{cat_labels[cat]}: 전기말·당기말은 조정할 수 없습니다.'}), 400
+            try:
+                v = _parse_manual_amount(raw)
+            except ValueError:
+                return jsonify({'error': f'{cat_labels[cat]} {item_labels[k]}: 금액을 숫자로 입력해주세요.'}), 400
+            if v:
+                vals.setdefault(cat, {})[k] = v
+    bad = [(cat, sum(v.values())) for cat, v in vals.items() if abs(sum(v.values())) >= L6_PROV_ADJ_TOL]
+    if bad:
+        return jsonify({'error': '수기조정 합이 0 이 아닙니다 — 당기말 − 전기말이 바뀌므로 저장하지 않았습니다. '
+                                 + ', '.join(f'{cat_labels[c]} {d:,.0f}원' for c, d in bad),
+                        'unbalanced': {c: d for c, d in bad}}), 400
+    with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
+        data = _load_note_agg_manuals()
+        sec = data.setdefault('l6_prov_adj', {})
+        if vals:
+            sec[year] = vals
+        else:
+            sec.pop(year, None)
+        if not sec:
+            data.pop('l6_prov_adj', None)
+        _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
+    print(f'[주석합산 L6-1] 수기조정 {year} = {vals} ({session.get("username")})', flush=True)
+    return jsonify({'ok': True, 'year': year, 'values': vals})
+
+
 @app.route('/admin/note-aggregate/a2-securities')
 @require_permission('note.aggregate')
 def admin_note_aggregate_a2_securities():
@@ -8530,6 +8668,7 @@ _NOTE_AGGREGATE_SECTIONS = [
     ('l4_other_commitments',     'l4-other-commitments'),
     ('l5_noncash',               'l5-noncash'),
     ('l5_ppe_payables',          'l5-ppe-payables'),
+    ('l6_provisions',            'l6-provisions'),
     ('a2_securities',            'a2-securities'),
     ('a2_securities_roll',       'a2-securities-roll'),
     ('a3_investment_pl',         'a3-investment-pl'),
