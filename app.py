@@ -10591,6 +10591,10 @@ def dsd_report_preview():
                 # 주석 23.1.1 사용권자산 변동 (당기) — 자산종류별 연결조정 반영 후 (매핑 'AGG:a5_rou_changes:krw_after_부동산키_항목')
                 if 'a5_rou_changes' in fs_rows['AGG']:
                     fs_rows['AGG']['a5_rou_changes'].update(_a5_rou_after_flat(all_aggs['a5_rou_changes']))
+                # 주석 23.2.3 리스의 총 현금유출액 — 주석합산 A5 2. 리스 손익 항목별 KRW 합계 (매핑 'AGG:a5_lease_pl:krw_interest' 등)
+                lpl = (all_aggs.get('a5_lease_pl') or {}).get('totals_by_item_krw')
+                if isinstance(lpl, dict):
+                    fs_rows['AGG']['a5_lease_pl'] = {f'krw_{k}': float(v or 0) for k, v in lpl.items()}
                 # 주석 20.1 사채의 유동성대체 등 — 주석합산 L5 1-1 비현금거래 계정별 차변/대변 KRW (매핑 'L5CR:코드')
                 l5 = all_aggs.get('l5_noncash') or {}
                 fs_rows['L5'] = ({'cr': {a['code']: a['krw_cr'] for a in l5.get('accounts') or []},
