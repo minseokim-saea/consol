@@ -7383,6 +7383,20 @@ def _l6_provision_sheets(wb, agg, sum_sheet, row_sheet):
                      '사용액=R열 자산부채 변동 · 당기말=D열 · 기타=당기말−(전기말+손익인식+사용액)', 'text'),
             ('환율', '전기말=전기말 Spot · 손익인식/사용액=당기 Avg · 당기말=당기말 Spot (환율차이는 기타에 포함)', 'text')]
     lbl = dict(zip(L6_PROV_KEYS, L6_PROV_LABELS))
+    cons = agg.get('consol') or {}
+    if cons.get('error'):
+        info.append(('연결조정', cons['error'], 'text'))
+    elif agg.get('has_consol'):
+        info.append(('연결조정', f"연결그룹 {cons.get('group')} 연결정산표 최종값 − 패키지 합계 "
+                                  f"(전기말 기준: {cons.get('prior_period') or '전년말 연결정산표 없음'}), 기타 = 역산", 'text'))
+    for c in agg.get('cat_totals') or []:
+        ca = c.get('consol') or {}
+        kv = ca.get('krw') or {}
+        if any(kv.get(k) for k in L6_PROV_KEYS):
+            info.append((f"연결조정: {c.get('label')}",
+                         ' / '.join(f'{lbl[k]} {kv.get(k) or 0:+,.0f}' for k in ('beginning', 'others', 'ending'))
+                         + f" (연결정산표 {ca.get('tb_final') or 0:,.0f} − 패키지 {ca.get('pkg_ending') or 0:,.0f},"
+                           f" 전기말 {ca.get('beginning_source')})", 'text'))
     for c in agg.get('cat_totals') or []:
         m = c.get('manual') or {}
         if m:
@@ -7390,7 +7404,9 @@ def _l6_provision_sheets(wb, agg, sum_sheet, row_sheet):
                          ' / '.join(f'{lbl.get(k, k)} {v:+,.0f}' for k, v in m.items()), 'text'))
     for e in agg.get('errors') or []:
         info.append((f"누락: {e.get('company')}", e.get('reason') or '', 'text'))
-    title = 'L6 1. 충당부채 변동내역 — 구분별 합계 (KRW' + (', 수기조정 반영 후)' if agg.get('has_manual') else ')')
+    title = ('L6 1. 충당부채 변동내역 — 구분별 합계 (KRW'
+             + (', 연결조정' if agg.get('has_consol') else '') + (' · 수기조정' if agg.get('has_manual') else '')
+             + (' 반영 후)' if agg.get('has_consol') or agg.get('has_manual') else ')'))
     _aio_write_section(wb, sum_sheet, title, info,
                        L6_PROV_SUM_COLS, sum_rows,
                        totals_row=dict(after_row, label='합 계'))
@@ -8371,7 +8387,7 @@ def build_all_in_one_excel(year, all_aggs, output_path):
     if agg:
         _l6_provision_sheets(wb, agg, 'L6_1_충당부채변동', 'L6_1_충당부채변동_회사별')
         sections_meta.append(('L6_1_충당부채변동', '충당부채 변동내역',
-                              '당기말 KRW', (agg.get('total') or {}).get('ending') or 0))
+                              '당기말 KRW', (agg.get('after_total') or agg.get('total') or {}).get('ending') or 0))
 
     # ─── A2 유가증권 명세 ────────────────────────────────────
     agg = all_aggs.get('a2_securities') or {}

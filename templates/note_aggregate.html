@@ -3519,7 +3519,8 @@ function renderL6Provisions(data) {
     <div class="summary-strip mb-3 d-flex flex-wrap align-items-center gap-3">
       <span><i class="bi bi-archive me-1"></i>스캔 <strong>${data.scanned}</strong>개사</span>
       <span><i class="bi bi-pencil-square me-1"></i>충당부채 있는 회사 <strong>${data.with_data_count || 0}</strong>개사</span>
-      <span><i class="bi bi-coin me-1"></i>당기말 KRW <strong class="text-warning">${fmtNum(total.ending, 0)}</strong></span>
+      <span><i class="bi bi-coin me-1"></i>당기말 KRW <strong class="text-warning">${fmtNum((data.after_total || total).ending, 0)}</strong>
+        ${data.has_consol ? `<span class="text-muted small">(패키지 ${fmtNum(total.ending, 0)})</span>` : ''}</span>
       <span class="ms-auto d-flex align-items-center gap-2">
         <span class="text-muted small">결산기간: ${escHtml(data.year)} · 전기말 Spot / 변동 Avg / 당기말 Spot</span>
         ${dlBtn}
@@ -3542,7 +3543,10 @@ function renderL6Provisions(data) {
     <div class="category-block">
       <div class="category-head">
         <span class="category-key">1</span>
-        <span class="category-name">충당부채 변동내역 — 구분별 합계 (단위: 천원${data.has_manual ? ', 수기조정 반영 후' : ''})</span>
+        <span class="category-name">충당부채 변동내역 — 구분별 합계 (단위: 천원${
+          data.has_consol || data.has_manual
+            ? ', ' + [data.has_consol ? '연결조정' : '', data.has_manual ? '수기조정' : ''].filter(Boolean).join('·') + ' 반영 후'
+            : ''})</span>
         <span class="text-muted small ms-2">기타 = 당기말 − (전기말 + 손익인식 + 사용액)</span>
       </div>
       <div class="table-responsive">
@@ -3561,6 +3565,46 @@ function renderL6Provisions(data) {
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>`;
+
+  // 연결조정 — 당기말·전기말 = 연결정산표 최종값 − 패키지 합계, 기타 = 역산 (전기말은 수기로 바꿀 수 있음)
+  const cons = data.consol || {};
+  const consBody = cats.map(c => {
+    const ca = c.consol || {};
+    const kv = ca.krw || {};
+    const bm = ca.beginning_manual;
+    return `<tr>
+      <td>${escHtml(c.label)}</td>
+      <td class="num"><div>${fmtNum(kv.beginning || 0, 0)}</div>
+        <input type="text" class="form-control form-control-sm text-end mt-1 l6prov-beg-inp" data-cat="${escHtml(c.cat)}"
+               style="min-width:120px" placeholder="수기 (원)" value="${bm === undefined || bm === null ? '' : escHtml(String(bm))}">
+        <div class="text-muted small">${escHtml(ca.beginning_source || '')}</div></td>
+      ${['recognized', 'used', 'others'].map(k => `<td class="num">${fmtNum(kv[k] || 0, 0)}</td>`).join('')}
+      <td class="num num-krw">${fmtNum(kv.ending || 0, 0)}
+        <div class="text-muted small">연결정산표 ${fmtNum(ca.tb_final || 0, 0)} − 패키지 ${fmtNum(ca.pkg_ending || 0, 0)}</div>
+        <div class="text-muted small">(분개 ${fmtNum(ca.tb_journal || 0, 0)})</div></td>
+    </tr>`;
+  }).join('');
+  const consBlock = cons.error
+    ? `<div class="errors-block mt-3"><i class="bi bi-exclamation-triangle me-1"></i>${escHtml(cons.error)}</div>`
+    : `
+    <div class="category-block mt-3">
+      <div class="category-head">
+        <span class="category-key">연결</span>
+        <span class="category-name">연결조정 (단위: 원)</span>
+        <span class="text-muted small ms-2">당기말 = ${escHtml(cons.group || '')} 연결정산표 최종값 − 패키지 합계 · 전기말 = 전년말 연결정산표 − 패키지 전기말 (수기 입력 시 그 값) · 기타 = 역산</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table rows-table mb-0">
+          <thead><tr><th>구분</th>${LBLS.map(l => `<th class="num">${l}</th>`).join('')}</tr></thead>
+          <tbody>${consBody}</tbody>
+        </table>
+      </div>
+      <div class="px-3 py-2 small border-top d-flex flex-wrap align-items-center gap-3">
+        <span class="text-muted">패키지(WCF)와 연결정산표의 계정 분류가 다를 수 있어 분개 금액 대신 최종값과의 차이를 씁니다. 반영 후 당기말 = 재무상태표 금액.</span>
+        <button class="btn btn-sm btn-primary ms-auto" type="button" onclick="saveL6ProvConsolBeg()">
+          <i class="bi bi-save me-1"></i>전기말 연결조정 저장</button>
       </div>
     </div>`;
 
@@ -3588,7 +3632,7 @@ function renderL6Provisions(data) {
           <tbody>
             ${cats.map(c => `<tr>
               <td>${escHtml(c.label)}</td>
-              ${AK.map(k => `<td class="num"><div class="text-muted small">패키지 ${fmtNum(c['krw_' + k] || 0, 0)}</div>${adjInp(c, k)}</td>`).join('')}
+              ${AK.map(k => `<td class="num"><div class="text-muted small">${data.has_consol ? '연결조정 후' : '패키지'} ${fmtNum(c['pre_krw_' + k] ?? c['krw_' + k] ?? 0, 0)}</div>${adjInp(c, k)}</td>`).join('')}
               <td class="num align-bottom"><span class="l6prov-adj-sum" data-cat="${escHtml(c.cat)}"></span></td>
             </tr>`).join('')}
           </tbody>
@@ -3630,8 +3674,27 @@ function renderL6Provisions(data) {
       </div>
     </div>`;
 
-  area.innerHTML = summary + errBlock + sumBlock + adjBlock + rowBlock;
+  area.innerHTML = summary + errBlock + sumBlock + consBlock + adjBlock + rowBlock;
   l6ProvAdjCheck();
+}
+
+async function saveL6ProvConsolBeg() {
+  const year = document.getElementById('yearSelect').value;
+  const values = {};
+  document.querySelectorAll('.l6prov-beg-inp').forEach(el => {
+    const v = (el.value || '').trim();
+    if (v !== '') values[el.dataset.cat] = v;
+  });
+  try {
+    const res = await fetch('/admin/note-aggregate/l6-provisions/consol-beg', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({year: year, values: values}),
+    });
+    const d = await res.json();
+    if (!res.ok || d.error) { alert(d.error || '저장 실패'); return; }
+    selectAgg('l6-provisions');
+    runAgg();
+  } catch (e) { alert('저장 실패: ' + e); }
 }
 
 function l6ProvAdjCheck() {

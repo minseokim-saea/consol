@@ -51,6 +51,7 @@ from note_aggregate import (
     extract_l5_noncash, build_l5_noncash_excel,
     extract_l5_ppe_payables, build_l5_ppe_payables_excel,
     extract_l6_provisions, build_l6_provisions_excel, L6_PROV_CATS, L6_PROV_VAR_KEYS, L6_PROV_KEYS,
+    _l6_prov_cat,
     extract_a2_securities, build_a2_securities_excel,
     extract_a2_securities_roll, build_a2_securities_roll_excel, A2_ROLL_KEYS,
     extract_a3_ip_roll, build_a3_ip_roll_excel, A3_IP_ROLL_KEYS, A3_IP_ROLL_CATS, A3_IP_ROLL_CODES, A2_ROLL_CODE,
@@ -4850,20 +4851,27 @@ def admin_note_aggregate_l6_provisions():
     for e in errors:
         if e.get('reason') == 'L3 시트 없음':
             e['reason'] = 'WCF 시트 없음'
+    # 연결조정 — 당기말·전기말 = 연결정산표 최종값 − 패키지 합계, 기타 = 역산
+    consol = _l6_prov_consol_adj(year, cat_totals)
     # 수기조정 — 손익인식·사용액·기타 사이 재분류만 (구분별 합 0, 전기말·당기말은 그대로)
     manual_all = _l6_prov_manual_adj(year)
     after_total = dict.fromkeys(L6_PROV_KEYS, 0.0)
     for c in cat_totals:
         m = manual_all.get(c['cat']) or {}
+        ca = (consol.get('cats') or {}).get(c['cat']) or {}
         c['manual'] = m
         c['manual_sum'] = sum(m.values())
+        c['consol'] = ca
         for k in L6_PROV_KEYS:
-            c[f'after_krw_{k}'] = c[f'krw_{k}'] + m.get(k, 0.0)
+            c[f'pre_krw_{k}'] = c[f'krw_{k}'] + ((ca.get('krw') or {}).get(k) or 0.0)   # 연결조정 반영 후
+            c[f'after_krw_{k}'] = c[f'pre_krw_{k}'] + m.get(k, 0.0)                     # + 수기조정
             after_total[k] += c[f'after_krw_{k}']
     agg = {
         'year': year, 'scanned': base.get('scanned') or 0,
         'with_data_count': len({r['company_name'] for r in rows}),
         'rows': rows, 'cat_totals': cat_totals, 'total': total, 'after_total': after_total,
+        'consol': {k: v for k, v in consol.items() if k != 'cats'},
+        'has_consol': bool(consol.get('cats')),
         'has_manual': any(c['manual'] for c in cat_totals),
         'manual_keys': list(L6_PROV_ADJ_KEYS),
         'errors': errors, 'rate_policy': base.get('rate_policy'),
@@ -4874,6 +4882,109 @@ def admin_note_aggregate_l6_provisions():
 
 L6_PROV_ADJ_KEYS = ('recognized', 'used', 'others')   # 수기조정 칸 (전기말·당기말은 고정)
 L6_PROV_ADJ_TOL = 1.0                                  # 구분별 수기조정 합 허용 오차 (원)
+
+
+def _l6_prov_consol_beg_manual(year):
+    """{구분: 금액} — 충당부채 변동내역 전기말 연결조정 수기값 (원). 없으면 전년말 연결정산표로 계산."""
+    return {cat: float(v) for cat, v in
+            ((_load_note_agg_manuals().get('l6_prov_consol_beg') or {}).get(year) or {}).items()
+            if v is not None}
+
+
+def _l6_prov_tb_by_cat(ctx):
+    """연결정산표 행 → {구분: {'final': 최종값, 'sum': 회사 합, 'journal': 연결조정+내부거래}} (부채 +)."""
+    out = {}
+    for r in (ctx or {}).get('result', {}).get('rows') or []:
+        cat = _l6_prov_cat(str(r.get('code') or '').strip())
+        if not cat or r.get('kind') != 'detail':
+            continue
+        o = out.setdefault(cat, {'final': 0.0, 'sum': 0.0, 'journal': 0.0, 'codes': []})
+        o['final'] += float(r.get('final') or 0)
+        o['sum'] += float(r.get('sum') or 0)
+        o['journal'] += (float(r.get('cr_adj') or 0) - float(r.get('dr_adj') or 0)
+                         + float(r.get('cr_int') or 0) - float(r.get('dr_int') or 0))
+        o['codes'].append(str(r.get('code')).strip())
+    return out
+
+
+def _l6_prov_consol_adj(year, cat_totals):
+    """충당부채 변동내역 구분별 연결조정 (원, 부채 +).
+      당기말 = 보고 연결그룹 연결정산표 최종값 − 패키지(WCF) 당기말 합계
+      전기말 = 수기값, 없으면 전년말(전년 4Q) 연결정산표 최종값 − 패키지 전기말 합계, 그것도 없으면 0
+      손익인식·사용액 = 0 (필요하면 수기조정으로 옮김) / 기타 = 당기말 − 전기말
+    패키지는 WCF 계정 분류를 쓰고 연결정산표는 TB 분류에 재분류 분개를 더하므로
+    분개만 더하면 두 번 셈이 될 수 있어 최종값과의 차이로 구한다."""
+    g = next((x for x in consol_list_groups() if (x.get('name') or '').strip() == MGMT_GROUP_NAME), None)
+    if not g:
+        return {'error': f"보고 연결그룹 '{MGMT_GROUP_NAME}' 이(가) 없어 연결조정을 계산하지 못했습니다."}
+    try:
+        cur = _l6_prov_tb_by_cat(_compute_group_internal(g['id'], year))
+    except Exception as e:
+        return {'error': f'연결정산표 계산 실패 — 연결조정 없이 표시합니다: {e}'}
+    prior = _prior_q4_period(year)
+    prev = None
+    if prior and _valid_year(prior):
+        try:
+            prev = _l6_prov_tb_by_cat(_compute_group_internal(g['id'], prior))
+        except Exception:
+            prev = None
+    manual_beg = _l6_prov_consol_beg_manual(year)
+    by_cat = {c['cat']: c for c in cat_totals}
+    cats = {}
+    for cat, label in L6_PROV_CATS:
+        pkg = by_cat.get(cat) or {}
+        t = cur.get(cat) or {}
+        pkg_end, pkg_beg = pkg.get('krw_ending') or 0.0, pkg.get('krw_beginning') or 0.0
+        end = t.get('final', 0.0) - pkg_end
+        if cat in manual_beg:
+            beg, src = manual_beg[cat], '수기'
+        elif prev is not None:
+            beg, src = (prev.get(cat) or {}).get('final', 0.0) - pkg_beg, f'{prior} 연결정산표'
+        else:
+            beg, src = 0.0, '전기말 연결정산표 없음 — 필요하면 수기 입력'
+        if not (t or pkg or (cat in manual_beg)):
+            continue
+        cats[cat] = {
+            'label': label, 'codes': t.get('codes') or [],
+            'tb_final': t.get('final', 0.0), 'tb_journal': t.get('journal', 0.0),
+            'pkg_ending': pkg_end, 'beginning_source': src, 'beginning_manual': manual_beg.get(cat),
+            'krw': {'beginning': beg, 'recognized': 0.0, 'used': 0.0, 'others': end - beg, 'ending': end},
+        }
+    return {'group': g.get('name'), 'prior_period': prior if prev is not None else None, 'cats': cats}
+
+
+@app.route('/admin/note-aggregate/l6-provisions/consol-beg', methods=['POST'])
+@require_permission('note.aggregate')
+def admin_note_aggregate_l6_provisions_consol_beg():
+    """충당부채 변동내역 전기말 연결조정 수기 입력 — {year, values: {구분: 금액}} (원).
+    그 기간 값을 통째로 바꾼다. 빈 칸은 지우고(→ 전년말 연결정산표로 계산), 모두 비우면 삭제."""
+    body = request.get_json(silent=True) or {}
+    year = (body.get('year') or '').strip()
+    if not _valid_year(year):
+        return jsonify({'error': '유효한 결산기간을 선택해주세요.'}), 400
+    cat_labels = dict(L6_PROV_CATS)
+    vals = {}
+    for cat, raw in (body.get('values') or {}).items():
+        if cat not in cat_labels:
+            return jsonify({'error': f'충당부채 구분이 올바르지 않습니다: {cat}'}), 400
+        if raw in (None, ''):
+            continue
+        try:
+            vals[cat] = _parse_manual_amount(raw)
+        except ValueError:
+            return jsonify({'error': f'{cat_labels[cat]} 전기말 연결조정: 금액을 숫자로 입력해주세요.'}), 400
+    with FileLock(str(NOTE_AGG_MANUALS_FILE) + '.lock', timeout=10):
+        data = _load_note_agg_manuals()
+        sec = data.setdefault('l6_prov_consol_beg', {})
+        if vals:
+            sec[year] = vals
+        else:
+            sec.pop(year, None)
+        if not sec:
+            data.pop('l6_prov_consol_beg', None)
+        _atomic_write_json(NOTE_AGG_MANUALS_FILE, data)
+    print(f'[주석합산 L6-1] 전기말 연결조정 수기 {year} = {vals} ({session.get("username")})', flush=True)
+    return jsonify({'ok': True, 'year': year, 'values': vals})
 
 
 def _l6_prov_manual_adj(year):
