@@ -92,6 +92,11 @@
       {"row": "합 계", "col": "기타", "sys": ["AGG:a5_rou_changes:krw_after_property_others", "AGG:a5_rou_changes:krw_after_vehicle_others", "AGG:a5_rou_changes:krw_after_equipment_others", "AGG:a5_rou_changes:krw_after_others_others"]},
       {"row": "합 계", "col": "기말금액", "sys": ["AGG:a5_rou_changes:krw_after_property_ending", "AGG:a5_rou_changes:krw_after_vehicle_ending", "AGG:a5_rou_changes:krw_after_equipment_ending", "AGG:a5_rou_changes:krw_after_others_ending"]}
      ]},
+    {"id": "23.2.2", "name": "리스 관련 손익 — 사용권자산 감가상각비", "anchor": "리스계약과 관련하여 손익으로 인식된 금액",
+     "sheet": "주석 23.1.1 (당기) 감가상각비 합계 — 사용권자산 변동 자산종류별 연결조정 반영 후 (부호 반대)",
+     "cells": [
+      {"row": "사용권자산 감가상각비", "col": "당기", "sys": ["-AGG:a5_rou_changes:krw_after_property_depreciation", "-AGG:a5_rou_changes:krw_after_vehicle_depreciation", "-AGG:a5_rou_changes:krw_after_equipment_depreciation", "-AGG:a5_rou_changes:krw_after_others_depreciation"]}
+     ]},
     {"id": "23.2.1", "name": "리스부채", "anchor": "현재 리스부채의 내역",
      "cells": [
       {"row": "리스부채", "col": "당기말/유동", "sys": "BS:유동성리스부채-IFRS"},
